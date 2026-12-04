@@ -286,7 +286,7 @@ Library-Management-System/
 └── README.md
 ```
 
-Generated `build/` and `dist/` directories, `.local-runtime/`, real `db.properties`, private NetBeans metadata, and archives are local/generated content and should not be treated as source requirements.
+`nbproject/` contains the NetBeans Java-with-Ant project configuration and is part of the project; retain it when sharing or packaging the source. Per-user NetBeans settings under `nbproject/private/`, IDE-specific caches/settings such as `.vscode/`, generated `build/` and `dist/` directories, `.local-runtime/`, the real `db.properties`, and generated archives are machine-local or generated content and should generally be excluded from source distributions.
 
 ## Troubleshooting
 
