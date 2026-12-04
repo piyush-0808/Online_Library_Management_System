@@ -1,171 +1,321 @@
 # Library Management System
 
-A Java Swing/AWT desktop client for library staff and members, backed by a Jakarta Servlet API on Apache Tomcat. The client communicates with the backend over JSON/HTTP; the backend applies the existing service rules and accesses MySQL through JDBC and DAOs.
+A Java Swing/AWT desktop client for a library-management application. User-facing operations are sent as JSON over HTTPS to a Jakarta Servlet backend running on Apache Tomcat. The backend uses the shared service and DAO layers to apply business rules and access MySQL through JDBC.
+
+> This repository is an academic project. Build and test success does not by itself establish production readiness or a complete security review.
+
+## Highlights
+
+- Separate desktop and backend builds using Apache Ant; the desktop remains an executable JAR and the backend is a WAR.
+- Role-scoped librarian and member workflows, with identity derived from the backend HTTP session.
+- Shared Java service, DAO, model, and business-rule code reused by the servlet backend.
+- PBKDF2 password hashing for current accounts, with verification and upgrade support for legacy hashes.
+- Transactional circulation and fine-payment operations, plus per-book application locks and database row locking for issue/return paths.
+- Unit-test targets for desktop logic and backend API/security behavior.
 
 ## Features
 
-- Librarian and member authentication, registration, approval and role-scoped access.
-- Book catalogue search and librarian book management.
-- Member management, circulation, borrowing history, reservations, fines and reports.
-- Student and faculty borrowing limits, loan periods and per-day fine rules.
-- FIFO reservation queue with READY holds for the next eligible member.
-- PBKDF2 password verification, legacy hash migration, HTTP session cookies and CSRF checks for state-changing API requests.
-- Background desktop HTTP operations and backend service/DAO transactions.
+### Librarian
 
-## Architecture
+- Dashboard statistics and reports for circulation and fine collection.
+- Add, update, search, and remove books; manage member registrations and account statuses.
+- Issue and return books, view circulation records, manage reservations, and record partial or full fine payments.
 
-```text
-Swing/AWT Desktop UI
-        |
-Java 17 HttpClient (JSON, session cookie, CSRF token)
-        | HTTPS
-Apache Tomcat 10.1 / Jakarta Servlet 6.0
-        |
-Service Layer -> DAO Layer -> DBConnection / JDBC
-                                |
-                             MySQL 8.0
+### Member
+
+- Register for an account, which remains pending until approved.
+- Search the catalogue, view a personal profile, current issues, borrowing history, fines, and reservations.
+- Reserve an unavailable book when eligible and cancel an owned reservation.
+
+The backend checks current account status and role. Member endpoints scope records to the authenticated member rather than accepting a client-selected identity. Exact endpoint rules are listed under [API](#api).
+
+## Screenshots
+
+No verified application screenshots are currently checked into this repository. Add genuine screenshots here when they are available; no mock screenshots are presented as running application screens.
+
+## System Architecture
+
+```mermaid
+flowchart LR
+  UI[ Swing/AWT desktop UI ] --> CLIENT[Java HttpClient<br/>JSON, session cookie, CSRF]
+  CLIENT -->|HTTPS| TOMCAT[Apache Tomcat 10.1<br/>Jakarta Servlet 6.0]
+  TOMCAT --> API[Servlet API layer<br/>validation, DTOs, authorization]
+  API --> SERVICE[Shared service layer]
+  SERVICE --> DAO[Shared DAO layer]
+  DAO --> JDBC[JDBC / DBConnection]
+  JDBC --> MYSQL[(MySQL 8.0)]
 ```
 
-The desktop presentation layer uses the HTTP client for user-facing workflows. Business services and JDBC DAOs execute in the Servlet backend. The desktop project retains the shared model and compatibility classes; do not configure the desktop to connect directly to MySQL for migrated workflows.
+The desktop adapters in `BackendServices` retain the service-shaped interfaces used by Swing screens while sending migrated operations through `BackendHttpClient`. The backend packages the shared service/DAO/model classes into its WAR. For these migrated workflows, Swing does not call JDBC directly.
+
+## Technology Stack
+
+| Area | Technology |
+|---|---|
+| Language/runtime | Java 17-compatible source and APIs |
+| Desktop UI | Java Swing and AWT |
+| Desktop transport | Java `HttpClient`, JSON via Gson |
+| Backend | Jakarta Servlet 6.0 on Apache Tomcat 10.1 |
+| Database | MySQL 8.0 via JDBC and MySQL Connector/J |
+| Persistence pattern | DAO classes and shared service layer |
+| Builds | Apache Ant; NetBeans Java-with-Ant structure for desktop |
+| API payloads | UTF-8 JSON |
+
+The editor/IDE is not required at runtime. Open the root project in NetBeans as a Java-with-Ant project, or use Ant from a terminal.
+
+## Application Modules
+
+| Module | Location | Purpose |
+|---|---|---|
+| Desktop client | `src/library/management/system/ui/` | Swing screens, validation, display, and navigation |
+| Desktop HTTP client/adapters | `BackendHttpClient.java`, `BackendServices.java` | HTTPS requests, cookies, CSRF token, and compatibility adapters |
+| Servlet backend | `backend/src/library/management/backend/` | Servlet endpoints, DTOs, validation, authorization, and filters |
+| Shared services | `src/library/management/system/service/` | Authentication, circulation, fines, reservations, reports, and business rules |
+| Data access | `src/library/management/system/dao/` | JDBC persistence for each domain area |
+| Database support | `src/library/management/system/db/` | External settings, connection creation, and transactions |
+| Models and hierarchy | `src/library/management/system/model/`, `item/`, `member/` | Users, issues, fines, reservations, items, and member types |
+
+## Authentication and Security
+
+- Login is handled by `AuthenticationServlet` and the shared `AuthenticationService`. Usernames, passwords, and role values supplied by a client do not establish authorization; the backend stores an immutable principal in the HTTP session and reloads account status/role for authorization checks.
+- Login rotates an existing HTTP session. Logout invalidates that session. The desktop HTTP client retains the session cookie and the CSRF token returned by the backend.
+- Cookie-authenticated state-changing API requests require the session CSRF token. Login and public registration use the configured request-origin/header checks. The backend does not enable cross-origin access as a shortcut.
+- Current password hashes use `PBKDF2WithHmacSHA256`, 600,000 iterations, a random 16-byte salt, and a 256-bit derived key. The service recognizes the legacy salted SHA-256 scheme and upgrades a legacy account after successful authentication.
+- API responses use DTOs such as `SafeUser`; password hashes and salts are not sent to the desktop. Server errors are returned through the common JSON envelope without SQL text, credentials, or stack traces.
+- Database credentials are read from an external `db.properties` file using the `library.db.config` JVM property. The real file must remain outside source control and distributable artifacts.
+- The Servlet descriptor marks session cookies `Secure` and `HttpOnly`; `backend/web/META-INF/context.xml` configures `SameSite=Lax`. TLS itself must be configured in Tomcat with a valid certificate. For local self-signed development certificates, Java must trust the configured certificate and hostname validation must remain enabled.
+
+These are implementation details, not a claim that the whole application has passed a production security audit.
+
+## Database Design
+
+The schema in [library_schema.sql](library_schema.sql) defines six main tables:
+
+| Table | Purpose and relationships |
+|---|---|
+| `users` | Login/account data, role, status, and password scheme metadata |
+| `members` | Member type and profile/approval data; references `users.user_id` |
+| `books` | Catalogue and copy inventory |
+| `issues` | Borrowing records; references members, books, and issuing/returning users |
+| `reservations` | Member/book queue entries and reservation status |
+| `fines` | Fine amount, payments, and status; references an issue, member, and optional paying user |
+
+The schema uses primary/foreign keys, unique account and ISBN fields, checks for inventory and fine amounts, and indexes for common lookups. It also contains compatibility SQL for selected column additions. Review the script before applying it to an existing installation.
+
+`library_schema.sql` creates the database and an application account for a fresh setup. Its password is a placeholder that must be replaced before execution. The script currently grants `SELECT`, `INSERT`, `UPDATE`, `DELETE`, and `ALTER` on `library_db`; assess that privilege set for the intended environment. The script seeds an active librarian with a stored password hash but does not include a plaintext demo password. Do not assume a particular demo password from this repository.
+
+## Borrowing Rules and Fine Calculation
+
+Rules are represented by the `MemberType`, `StudentMember`, and `FacultyMember` hierarchy and applied through the service/DAO logic.
+
+| Member type | Maximum active books | Default loan period | Fine per overdue day |
+|---|---:|---:|---:|
+| Student | 3 | 14 days | ₹5 |
+| Faculty | 10 | 30 days | ₹2 |
+
+Other implemented checks include active-member eligibility, a borrowing block when unpaid balances exceed ₹100, reference-book issue restrictions, prevention of duplicate active copies for one member, and non-negative copy availability. A return can create an overdue fine; it does not pay that fine. Fine payments can be partial or full, and the remaining amount is calculated from the unpaid balance.
+
+The librarian issue endpoint accepts an optional positive `loanDays` value; when omitted, the service uses the member type's default period. This API option is librarian-controlled and does not change the member defaults above.
+
+## Reservation Workflow
+
+Reservations are created for books with no available copies and are ordered by reservation time (with reservation ID as a deterministic tie-break in the service ordering helper). When a copy is returned, the persistence workflow reconciles READY holds and promotes the next eligible waiter. It evaluates member status and borrowing conditions, so an ineligible queue entry need not permanently block later eligible entries. The exact hold/fulfillment behavior is implemented in `ReservationDAO`, `IssueDAO`, and `ReservationService`; edge cases should still be exercised against a dedicated integration database before production use.
+
+## API
+
+The API uses JSON responses shaped as `{"success": true, "message": "Request successful", "data": ...}`; errors use the same fields with `success: false`. Authentication is cookie/session based. Mutating requests use the CSRF token associated with that session in `X-CSRF-Token`.
+
+| Method | Path | Access | Description |
+|---|---|---|---|
+| `GET` | `/api/health` | Public | Backend health; does not check MySQL connectivity |
+| `POST` | `/api/auth/login` | Public, request-origin/header check | Authenticate and establish session |
+| `POST` | `/api/auth/logout` | Authenticated, CSRF | Invalidate current session |
+| `GET` | `/api/me` | Authenticated | Current user/profile and CSRF state |
+| `GET` | `/api/books` | Authenticated | Search/list catalogue |
+| `GET` | `/api/books/{id}` | Authenticated | Retrieve a catalogue item |
+| `POST` | `/api/books` | Librarian, CSRF | Add a book |
+| `PUT` | `/api/books/{id}` | Librarian, CSRF | Update a book |
+| `DELETE` | `/api/books/{id}` | Librarian, CSRF | Remove a book where allowed |
+| `GET` | `/api/members` | Librarian | List members |
+| `GET` | `/api/members/{id}` | Member owner or librarian | Read member details |
+| `POST` | `/api/members` | Public registration, request-origin/header check | Register a pending member |
+| `PUT` | `/api/members/{id}` | Member owner or librarian, CSRF | Update member profile |
+| `PATCH` | `/api/members/{id}/status` | Librarian, CSRF | Change member status or reject registration |
+| `GET` | `/api/me/issues` | Member | Read own active issues |
+| `GET` | `/api/me/history` | Member | Read own borrowing history |
+| `GET` | `/api/issues` | Librarian | Read administrative active-issue listing; optional `memberId` narrows the result |
+| `POST` | `/api/issues` | Librarian, CSRF | Issue a book; `loanDays` is optional |
+| `POST` | `/api/issues/{id}/return` | Librarian, CSRF | Return an issued book |
+| `GET` | `/api/me/reservations` | Member | Read own reservations |
+| `GET` | `/api/reservations` | Librarian | Read reservations administratively |
+| `POST` | `/api/me/reservations` | Member, CSRF | Reserve a book when eligible |
+| `DELETE` | `/api/reservations/{id}` | Reservation owner or librarian, CSRF | Cancel a reservation |
+| `GET` | `/api/me/fines` | Member | Read own fines |
+| `GET` | `/api/fines` | Librarian | Read fines administratively |
+| `POST` | `/api/fines/{id}/payments` | Librarian, CSRF | Record a partial or full payment |
+| `GET` | `/api/reports/dashboard` | Librarian | Dashboard statistics |
+| `GET` | `/api/reports/circulation` | Librarian | Current issue/overdue report; supports `status` and `q` filters |
+| `GET` | `/api/reports/fines` | Librarian | Fine report; supports `status` and `q` filters |
+
+See servlet mappings in [web.xml](backend/web/WEB-INF/web.xml) and endpoint implementations in `backend/src/library/management/backend/servlet/` for request DTOs and validation details.
 
 ## Requirements
 
-- Java 17 or newer (the project compiles with `--release 17`).
-- Apache Ant and NetBeans Java-with-Ant support for the desktop project.
-- Apache Tomcat 10.1 for the backend (Jakarta Servlet 6.0).
-- MySQL 8.0 and external database credentials for backend runtime.
-- MySQL Connector/J at `lib/mysql-connector-j.jar` for backend build/runtime.
-- Gson is supplied under `backend/lib/` and packaged for the desktop HTTP client and backend JSON handling.
+- JDK 17 or newer. The Ant compiler targets Java 17 using `--release 17`.
+- Apache Ant.
+- MySQL 8.0 for backend runtime.
+- Apache Tomcat 10.1 (Servlet API 6.0 compatible).
+- MySQL Connector/J at `lib/mysql-connector-j.jar`.
+- Gson at `backend/lib/gson-2.11.0.jar`; the desktop distribution includes Gson under `dist/lib/`.
+- Jakarta Servlet API 6.0 at `backend/lib/jakarta.servlet-api-6.0.0.jar` for backend compilation. Tomcat provides the Servlet API at runtime; it is not packaged in the WAR.
 
-The recorded verification environment uses JDK 25.0.2, compiling for Java 17 compatibility. Live Tomcat and MySQL workflows have not been verified in that environment.
+NetBeans is optional. The root `build.xml`, `manifest.mf`, and `nbproject/` metadata provide the Java-with-Ant project structure.
 
-## Database configuration
+## Installation and Setup
 
-The schema is [library_schema.sql](library_schema.sql). Review it before applying it to a new database. The backend requires an external `db.properties` with:
+### A. Database setup
+
+1. Install MySQL 8.0 and create/configure an application account for the backend.
+2. Review [library_schema.sql](library_schema.sql). For a fresh local database, replace the SQL user's password placeholder with a unique local secret, then run the script with an account authorized to create the database and grant privileges.
+3. For an existing database, inspect the migration statements and current schema before applying anything. The README does not recommend re-running schema changes blindly against existing data.
+
+### B. External database configuration
+
+Create `db.properties` outside Git and outside the JAR/WAR, for example in a protected configuration directory:
 
 ```properties
 db.url=jdbc:mysql://localhost:3306/library_db?useSSL=false&allowPublicKeyRetrieval=true
 db.user=YOUR_DB_USERNAME
-db.password=REPLACE_WITH_UNIQUE_PASSWORD
+db.password=YOUR_PASSWORD
 ```
 
-Use [src/db.properties.example](src/db.properties.example) as the template. Keep the real file outside source control and outside distributable artifacts. Configure Tomcat with a JVM property pointing to the protected file, for example:
+Tell the Tomcat JVM where the file is located:
 
 ```text
 -Dlibrary.db.config=C:\secure\library\db.properties
 ```
 
-`DBConnection` reads this property first. Do not put real credentials in Java source, the WAR, or the submission ZIP.
+For a Windows Tomcat service, add this JVM option through the service's Java configuration. For a foreground Tomcat instance, configure the option in its startup environment. Keep the real file readable only by the service account. `src/db.properties.example` is a template, not a runtime secret file.
 
-## Build the desktop client
+### C. Backend build and Tomcat deployment
 
-From the project root:
+From the backend directory:
 
-```text
-ant clean
-ant compile
-ant jar
-ant test-unit
-```
-
-The executable JAR is `dist/Library-Management-System.jar`; Gson is in `dist/lib/`. Launch it with:
-
-```text
-java -jar dist/Library-Management-System.jar
-```
-
-The client defaults to `https://localhost:8443/LibraryManagementBackend`. Override it with `-Dlibrary.backend.url=https://host:port/LibraryManagementBackend` or `LIBRARY_BACKEND_URL`. The server certificate must be trusted by the Java runtime. The client reports backend connection failures without requiring database access from the UI.
-
-## Build and deploy the backend
-
-Build from `backend/`:
-
-```text
+```powershell
+cd D:\Library-Management-System\backend
 ant clean
 ant compile
 ant war
 ant test-unit
 ```
 
-The WAR is `backend/dist/LibraryManagementBackend.war`. Copy it to the Tomcat 10.1 `webapps/` directory or deploy it through Tomcat Manager. The Jakarta Servlet API is container-provided and is not bundled in the WAR. Gson, shared application core classes and Connector/J are included as backend libraries.
+The WAR is `backend/dist/LibraryManagementBackend.war`. Deploy it to the Tomcat 10.1 `webapps` directory; its context path is `/LibraryManagementBackend`.
 
-Configure an HTTPS connector in Tomcat 10.1 `conf/server.xml` with a valid server certificate and private key before exposing the service. Session cookies are configured Secure and HttpOnly in `web.xml`; `backend/web/META-INF/context.xml` sets SameSite=Lax. These settings do not configure TLS by themselves. Do not disable HTTPS or cookie security to work around certificate problems.
+Configure Tomcat HTTPS in `conf/server.xml` with a certificate and matching private key. The certificate must identify the hostname used by the client. For a self-signed local certificate, configure the desktop Java client to trust that development certificate using `-Dlibrary.backend.trustCertificate=C:\secure\library\localhost-cert.pem` or `LIBRARY_BACKEND_TRUST_CERT`. Trusting a development certificate does not disable hostname verification. Do not distribute a private key with this project.
 
-## API overview
+The client API base URL defaults to:
 
-All endpoints use JSON envelopes with `success`, `message` and `data` fields. Authentication is held in the HTTP session; the desktop client retains the session cookie and CSRF token. The backend derives the acting user/member from the server-side principal, not request-supplied role or actor IDs.
+```text
+https://localhost:8443/LibraryManagementBackend/api
+```
 
-| Endpoint | Methods | Access |
-|---|---|---|
-| `/api/health` | GET | Public health check; does not connect to MySQL |
-| `/api/auth/login` | POST | Public; establishes session |
-| `/api/auth/logout` | POST | Authenticated; invalidates own session |
-| `/api/me` | GET | Authenticated current profile |
-| `/api/books`, `/api/books/{id}` | GET | Authenticated users |
-| `/api/books`, `/api/books/{id}` | POST, PUT, DELETE | Active librarian |
-| `/api/members` | GET | Librarian |
-| `/api/members` | POST | Public registration; creates a pending member |
-| `/api/members/{id}` | GET, PUT | Owner or authorized librarian |
-| `/api/members/{id}/status` | PATCH | Librarian |
-| `/api/me/issues`, `/api/me/history` | GET | Own member records |
-| `/api/issues` | GET, POST | Administrative access per operation; issuing requires librarian |
-| `/api/issues/{id}/return` | POST | Librarian |
-| `/api/me/reservations` | GET, POST | Own reservations |
-| `/api/reservations/{id}` | DELETE | Owner or authorized librarian per operation |
-| `/api/me/fines`, `/api/fines` | GET | Own fines or librarian administration |
-| `/api/fines/{id}/payments` | POST | Librarian |
-| `/api/reports/dashboard`, `/api/reports/circulation`, `/api/reports/fines` | GET | Librarian |
+Override the URL with `-Dlibrary.backend.url=https://host:port/LibraryManagementBackend` or `LIBRARY_BACKEND_URL`. The client appends `/api` when needed. Use HTTPS for deployment; do not weaken the session-cookie or TLS settings to work around trust errors.
 
-See servlet mappings and authorization code under `backend/src/library/management/backend/` for exact operation behavior.
+### D. Desktop build and run
 
-## Borrowing rules
+From the project root:
 
-| Member type | Maximum active books | Loan period | Fine per overdue day |
-|---|---:|---:|---:|
-| Student | 3 | 14 days | ₹5 |
-| Faculty | 10 | 30 days | ₹2 |
+```powershell
+cd D:\Library-Management-System
+ant clean
+ant compile
+ant jar
+ant test-unit
+```
 
-Unpaid fines above ₹100 block borrowing. Reference books cannot be issued. A member cannot hold two active issues of the same book; a reservation is placed only when there are no available copies. A return may create a fine but does not pay it.
+The executable is `dist/Library-Management-System.jar`; Gson is copied to `dist/lib/gson-2.11.0.jar` and referenced relatively by the manifest. Launch it with:
 
-## Verification status and limitations
+```powershell
+java -jar dist\Library-Management-System.jar
+```
 
-Latest recorded local verification ran on 29 November 2026 using JDK 25.0.2 with Java 17 release compatibility:
+For NetBeans, open the repository root as an existing Java-with-Ant project and use Clean and Build/Run. The desktop JAR does not need MySQL Connector/J for migrated UI workflows; Connector/J is packaged with the backend because the shared DAO layer runs there.
 
-- Desktop `ant clean`, `ant compile`, `ant jar`, `ant test-unit`: passed; 32/32 unit tests.
-- Backend `ant clean`, `ant compile`, `ant war`, `ant test-unit`: passed; 47/47 unit tests.
-- Local HTTP stub tests cover session cookies, CSRF handling, role checks and safe unavailable-backend responses.
-- The packaged desktop client launched and reported that the backend could not be reached.
-- Tomcat was not installed/running. Live HTTPS endpoint, authentication/session, and live MySQL workflows were not verified. No production database records were changed.
+## Testing and Verification
 
-The unit tests use controlled test doubles where specified. They are not a substitute for deployment verification against a dedicated test database. Configure Tomcat, TLS and a test database before claiming live integration results.
+### Automated tests freshly run for this README update
 
-## Troubleshooting
-
-| Symptom | Check |
+| Target | Result |
 |---|---|
-| Desktop reports backend unavailable | Confirm Tomcat is running, the WAR context path is `/LibraryManagementBackend`, the configured URL is correct, and HTTPS certificate trust is set up. |
-| Login rejected | Check the account is active and approved; confirm backend database configuration and server logs without exposing secrets. |
-| Backend cannot load DB settings | Check `-Dlibrary.db.config` points to a readable external file containing all three required properties. |
-| WAR fails to start | Confirm Tomcat 10.1, Java 17+, and Jakarta Servlet 6.0 compatibility; inspect Tomcat logs for server-side diagnostics. |
-| CSRF rejection | Use the token returned for the current server session on state-changing requests; do not reuse it across independent sessions. |
-| `ant` cannot find a library | Confirm `lib/mysql-connector-j.jar`, `backend/lib/gson-2.11.0.jar`, and `backend/lib/jakarta.servlet-api-6.0.0.jar` are present. |
+| Desktop `ant clean` | Failed: Windows could not delete `dist/Library-Management-System.jar` because the file was reported as in use |
+| Desktop `ant compile` | Passed |
+| Desktop `ant jar` | Passed |
+| Desktop `ant test-unit` | Passed: 32 tests |
+| Backend `ant clean` | Passed |
+| Backend `ant compile` | Passed |
+| Backend `ant war` | Passed |
+| Backend `ant test-unit` | Passed: 47 tests (36 security/API and 11 business API tests) |
 
-## Project structure
+The unit tests use controlled test doubles and in-process HTTP stubs; they do not prove all MySQL-backed workflows. The desktop clean failure is usually caused by an open JAR handle; close the application or any process inspecting the JAR, then rerun `ant clean`.
+
+### Manual/live verification
+
+The project owner reports that the installed Tomcat service and MySQL service were running, `/LibraryManagementBackend/api/health` returned HTTP 200, librarian login succeeded, and the dashboard, books, members, issue/return, reservations, fines/payments, and reports screens were exercised. This is owner-reported manual verification, not a fresh reproduction in this README update. A fresh Java-client reachability attempt during the current work returned `java.net.ConnectException`, so live HTTPS/login behavior should be rechecked on the Windows machine where the Tomcat service is reachable. `GET /api/health` does not test the database connection.
+
+No automated real-MySQL integration suite is included in these Ant unit-test targets. Use a dedicated test database for repeatable record-changing integration tests; do not use production data for destructive testing.
+
+## Project Directory Structure
 
 ```text
 Library-Management-System/
-├── src/                         Desktop Java sources and db.properties.example
-├── test/                        Dependency-free desktop tests
+├── src/                              Desktop/shared Java code and db.properties.example
+│   └── library/management/system/    UI, services, DAOs, models, utilities
+├── test/                             Dependency-free desktop unit tests
 ├── backend/
-│   ├── src/                     Servlet, auth, DTO, filter and API code
-│   ├── test/                    Backend unit tests
-│   ├── web/                     WEB-INF/web.xml and Tomcat context settings
-│   ├── lib/                     Servlet API (compile only) and Gson
-│   └── build.xml                Backend Ant WAR build
-├── nbproject/                   NetBeans Java-with-Ant metadata
-├── lib/                         MySQL Connector/J
-├── library_schema.sql
-├── build.xml                    Desktop Ant build
-├── manifest.mf
+│   ├── src/library/management/backend/  Servlet API, auth, DTO, filter, and service bridge
+│   ├── test/                            Backend unit/API tests
+│   ├── web/WEB-INF/web.xml              Servlet and filter mappings
+│   ├── web/META-INF/context.xml          SameSite cookie configuration
+│   ├── lib/                             Servlet API compile dependency and Gson
+│   └── build.xml                        Backend Ant WAR build
+├── lib/mysql-connector-j.jar             JDBC driver for backend runtime
+├── nbproject/                            NetBeans Java-with-Ant metadata
+├── library_schema.sql                    MySQL schema/bootstrap script
+├── build.xml                             Desktop Ant build
+├── manifest.mf                           Desktop executable-JAR manifest
 └── README.md
 ```
+
+Generated `build/` and `dist/` directories, `.local-runtime/`, real `db.properties`, private NetBeans metadata, and archives are local/generated content and should not be treated as source requirements.
+
+## Troubleshooting
+
+| Problem | Checks |
+|---|---|
+| Desktop cannot reach backend | Confirm Tomcat is running, the WAR context is `/LibraryManagementBackend`, the client URL is correct, and the selected hostname resolves to an active HTTPS connector. |
+| TLS certificate/hostname error | Configure the correct development or trusted server certificate and ensure its SAN matches the URL hostname. Do not disable certificate or hostname verification. |
+| Login reports database unavailable | Confirm the Tomcat JVM's `library.db.config` path, database URL/schema, service-account permissions, MySQL availability, and Tomcat logs. Never log credentials or full SQL errors to the client. |
+| 401 on an API request | Sign in again; verify that the session cookie is retained and the account is active. |
+| 403 on a mutation | Obtain/use the CSRF token returned for the current session and send it in `X-CSRF-Token`; verify the request origin/header check. |
+| `ant clean` cannot delete the desktop JAR | Close the running desktop client and any program holding the JAR, then retry. |
+| WAR compilation cannot find Servlet/Gson/Connector/J | Verify the required JARs under `backend/lib/` and `lib/` and rerun the backend Ant build. |
+
+## Known Limitations
+
+- The current README update did not reproduce the reported manual workflows; the fresh local health/login probe could not connect to the local listener from this execution environment.
+- The health route is intentionally independent of MySQL; a successful health response is not proof of database connectivity.
+- The available test targets are dependency-free unit/API tests, not a comprehensive real-MySQL integration suite.
+- The desktop `ant clean` command failed in the latest run because the JAR was locked, although compile, packaging, and unit tests succeeded afterward.
+- The schema script contains user/privilege and compatibility DDL statements. Review them before applying to an existing database.
+- A production deployment still requires operator-managed TLS certificates, external database credentials, least-privilege database configuration, backups, and operational monitoring.
+
+## Future Enhancements
+
+- Add repeatable integration tests against a separately provisioned test database.
+- Add automated end-to-end tests for desktop-to-Tomcat session and business flows.
+- Add deployment automation and operational health checks that distinguish application health from database health.
+- Evaluate database privileges and schema migrations for a production deployment.
+
+## Author and Project Information
+
+Library Management System — Java desktop and Servlet backend academic project. The repository contains the application source, Ant builds, schema, and tests. Contact and institutional details are intentionally omitted from this README.
