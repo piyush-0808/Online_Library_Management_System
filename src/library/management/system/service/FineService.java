@@ -23,13 +23,32 @@ public class FineService {
     private final FineDAO fineDAO;
 
     public FineService() {
-        this.fineDAO = new FineDAO();
+        this(false);
     }
+
+    protected FineService(boolean remoteAdapter) { this.fineDAO = remoteAdapter ? null : new FineDAO(); }
 
     /** Calculates and persists all active overdue fines on a bounded worker pool. */
     public int refreshOverdueFinesInParallel()
+            throws DatabaseException, InvalidInputException {
+        return refreshOverdueFinesInParallel(
+                new IssueService().getActiveIssues());
+    }
+
+    /** Refreshes overdue fines only for the specified member's active issues. */
+    public int refreshOverdueFinesForMember(String memberId)
+            throws DatabaseException, InvalidInputException {
+        if (memberId == null || memberId.isBlank()) {
+            throw new InvalidInputException("Member ID is required.");
+        }
+        List<Issue> activeIssues = new IssueService()
+                .getActiveIssuesByMemberId(memberId.trim());
+        return refreshOverdueFinesInParallel(activeIssues);
+    }
+
+    private int refreshOverdueFinesInParallel(List<Issue> activeIssues)
             throws DatabaseException {
-        List<Issue> overdue = new IssueService().getActiveIssues().stream()
+        List<Issue> overdue = activeIssues.stream()
                 .filter(issue -> issue.getStatus() == IssueStatus.OVERDUE
                         || issue.getDueDate().isBefore(LocalDate.now()))
                 .toList();
@@ -85,6 +104,7 @@ public class FineService {
             throws DatabaseException,
                    InvalidInputException {
 
+        AuthorizationService.requireLibrarianSession();
         validateFineId(fineId);
 
         return fineDAO.findById(fineId);
@@ -94,7 +114,9 @@ public class FineService {
      * Returns all fines.
      */
     public List<Fine> findAll()
-            throws DatabaseException {
+            throws DatabaseException, InvalidInputException {
+
+        AuthorizationService.requireLibrarianSession();
 
         return fineDAO.findAll();
     }
@@ -108,6 +130,7 @@ public class FineService {
                    InvalidInputException {
 
         validateMemberId(memberId);
+        AuthorizationService.requireMemberScope(memberId);
 
         return fineDAO.findByMemberId(memberId);
     }
@@ -121,6 +144,7 @@ public class FineService {
                    InvalidInputException {
 
         validateMemberId(memberId);
+        AuthorizationService.requireMemberScope(memberId);
 
         return fineDAO.findUnpaidByMemberId(memberId);
     }
@@ -134,6 +158,7 @@ public class FineService {
                    InvalidInputException {
 
         validateMemberId(memberId);
+        AuthorizationService.requireMemberScope(memberId);
 
         return fineDAO.getUnpaidAmount(memberId);
     }
@@ -161,6 +186,7 @@ public class FineService {
 
         validateFineId(fineId);
         validateLibrarianId(librarianId);
+        AuthorizationService.requireActiveLibrarian(librarianId);
 
         Optional<Fine> fineOptional =
                 fineDAO.findById(fineId);
@@ -179,10 +205,39 @@ public class FineService {
             );
         }
 
-        return fineDAO.markAsPaid(
-                fineId,
-                librarianId
-        );
+        return payFine(fineId, librarianId, fine.getOutstandingAmount());
+    }
+
+    /** Records a partial or full payment against the remaining fine balance. */
+    public boolean payFine(long fineId, long librarianId, double amount)
+            throws DatabaseException, InvalidInputException {
+        validateFineId(fineId);
+        validateLibrarianId(librarianId);
+        AuthorizationService.requireActiveLibrarian(librarianId);
+        if (!Double.isFinite(amount) || amount <= 0.0) {
+            throw new InvalidInputException("Payment must be a positive amount.");
+        }
+        Optional<Fine> current = fineDAO.findById(fineId);
+        if (current.isEmpty()) {
+            throw new InvalidInputException("Fine record not found.");
+        }
+        Fine fine = current.get();
+        if (fine.isPaid()) {
+            throw new InvalidInputException("This fine has already been paid.");
+        }
+        long amountCents = java.math.BigDecimal.valueOf(amount)
+                .movePointRight(2)
+                .setScale(0, java.math.RoundingMode.HALF_UP)
+                .longValueExact();
+        long balanceCents = java.math.BigDecimal.valueOf(fine.getOutstandingAmount())
+                .movePointRight(2)
+                .setScale(0, java.math.RoundingMode.HALF_UP)
+                .longValueExact();
+        if (amountCents <= 0 || amountCents > balanceCents) {
+            throw new InvalidInputException(
+                    "Payment cannot exceed the outstanding fine balance.");
+        }
+        return fineDAO.applyPayment(fineId, librarianId, amountCents / 100.0);
     }
 
     /**
@@ -192,6 +247,8 @@ public class FineService {
             long issueId)
             throws DatabaseException,
                    InvalidInputException {
+
+        AuthorizationService.requireLibrarianSession();
 
         if (issueId <= 0) {
             throw new InvalidInputException(

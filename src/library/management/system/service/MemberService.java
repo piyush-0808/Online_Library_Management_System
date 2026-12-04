@@ -26,8 +26,12 @@ public class MemberService {
     private final UserDAO userDAO;
 
     public MemberService() {
-        this.memberDAO = new MemberDAO();
-        this.userDAO = new UserDAO();
+        this(false);
+    }
+
+    protected MemberService(boolean remoteAdapter) {
+        this.memberDAO = remoteAdapter ? null : new MemberDAO();
+        this.userDAO = remoteAdapter ? null : new UserDAO();
     }
 
     /**
@@ -72,10 +76,11 @@ public class MemberService {
                     "Phone number already exists: " + phone);
         }
 
-        String salt = PasswordUtil.generateSalt();
-        String passwordHash = PasswordUtil.hashPassword(password, salt);
+        PasswordUtil.PasswordHash passwordHash = PasswordUtil.hashPassword(password);
         String memberId = memberDAO.registerPendingMember(
-                username, passwordHash, salt, fullName, email, phone,
+                username, passwordHash.hash(), passwordHash.salt(),
+                passwordHash.scheme(), passwordHash.iterations(),
+                fullName, email, phone,
                 memberType, department);
         return MemberFactory.createMember(
                 memberType, memberId, MemberStatus.PENDING,
@@ -92,6 +97,8 @@ public class MemberService {
             String memberId,
             long approvedBy)
             throws InvalidInputException, DatabaseException {
+
+        AuthorizationService.requireActiveLibrarian(approvedBy);
 
         if (!Validator.isNotBlank(memberId)) {
             throw new InvalidInputException(
@@ -118,6 +125,8 @@ public class MemberService {
             String memberId)
             throws InvalidInputException, DatabaseException {
 
+        AuthorizationService.requireLibrarianSession();
+
         if (!Validator.isNotBlank(memberId)) {
             throw new InvalidInputException(
                     "Member ID cannot be empty."
@@ -136,7 +145,9 @@ public class MemberService {
      * This method is used by the member-management UI.
      */
     public java.util.List<Member> findAll()
-            throws DatabaseException {
+            throws DatabaseException, InvalidInputException {
+
+        AuthorizationService.requireLibrarianSession();
 
         return memberDAO.findAll();
     }
@@ -145,26 +156,49 @@ public class MemberService {
      * Finds a member by member ID.
      */
     public java.util.Optional<Member> findById(String memberId)
-            throws DatabaseException {
+            throws DatabaseException, InvalidInputException {
 
         if (!Validator.isNotBlank(memberId)) {
             return java.util.Optional.empty();
         }
 
+        AuthorizationService.requireMemberScope(memberId);
         return memberDAO.findById(memberId.trim());
+    }
+
+    /** Updates a member's profile after librarian authorization or ownership validation. */
+    public boolean updateProfile(String memberId, String fullName, String email,
+            String phone, String department)
+            throws DatabaseException, InvalidInputException {
+        if (!Validator.isNotBlank(memberId) || !Validator.isNotBlank(fullName)
+                || !Validator.isValidEmail(email) || !Validator.isValidPhone(phone)
+                || !Validator.isNotBlank(department)) {
+            throw new InvalidInputException("Valid member profile fields are required.");
+        }
+        String normalizedId = memberId.trim();
+        AuthorizationService.requireMemberScope(normalizedId);
+        Member member = memberDAO.findById(normalizedId)
+                .orElseThrow(() -> new InvalidInputException("Member was not found."));
+        member.setFullName(fullName.trim());
+        member.setEmail(email.trim());
+        member.setPhone(phone.trim());
+        member.setDepartment(department.trim());
+        return memberDAO.update(member);
     }
 
     /** Resolves an authenticated account to its member profile. */
     public java.util.Optional<Member> findByUserId(long userId)
-            throws DatabaseException {
+            throws DatabaseException, InvalidInputException {
         if (userId <= 0) {
             return java.util.Optional.empty();
         }
+        AuthorizationService.requireAccountScope(userId);
         return memberDAO.findByUserId(userId);
     }
 
     public boolean updateStatus(String memberId, MemberStatus status)
             throws InvalidInputException, DatabaseException {
+        AuthorizationService.requireLibrarianSession();
         if (!Validator.isNotBlank(memberId)) {
             throw new InvalidInputException("Member ID cannot be empty.");
         }
@@ -178,7 +212,9 @@ public class MemberService {
      * Finds members by their current status.
      */
     public java.util.List<Member> findByStatus(MemberStatus status)
-            throws DatabaseException {
+            throws DatabaseException, InvalidInputException {
+
+        AuthorizationService.requireLibrarianSession();
 
         if (status == null) {
             return new java.util.ArrayList<>();
@@ -191,7 +227,7 @@ public class MemberService {
      * Convenience overload for UI code that supplies status text.
      */
     public java.util.List<Member> findByStatus(String status)
-            throws DatabaseException {
+            throws DatabaseException, InvalidInputException {
 
         if (!Validator.isNotBlank(status)) {
             return new java.util.ArrayList<>();

@@ -10,19 +10,27 @@ import java.util.TreeMap;
 
 import library.management.system.dao.ReportDAO;
 import library.management.system.exception.DatabaseException;
+import library.management.system.exception.InvalidInputException;
 import library.management.system.item.LibraryItem;
 import library.management.system.model.ItemCategory;
 
 /** Business-facing report operations; SQL lives in ReportDAO. */
 public class ReportService {
 
-    private final ReportDAO reportDAO = new ReportDAO();
-    private final BookService bookService = new BookService();
+    private final ReportDAO reportDAO;
+    private final BookService bookService;
+
+    public ReportService() { this(false); }
+    protected ReportService(boolean remoteAdapter) {
+        reportDAO = remoteAdapter ? null : new ReportDAO();
+        bookService = remoteAdapter ? null : new BookService();
+    }
 
     /** Loads one detailed report; grouping uses typed maps for stable output. */
     public ReportTable getDetailedReport(
             String reportType, String status, String search)
-            throws DatabaseException {
+            throws DatabaseException, InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         return switch (reportType) {
             case "CURRENTLY_ISSUED" -> circulationReport(
                     "Currently Issued Books", "ISSUED", search);
@@ -56,11 +64,13 @@ public class ReportService {
                 reportDAO.findFineCollectionRows(status, search)) {
             rows.add(new Object[]{row.fineId(), row.issueId(), row.memberId(),
                     row.memberName(), row.bookTitle(), row.daysLate(),
-                    row.amount(), row.status(), row.createdAt(), row.paidAt()});
+                    row.amount(), row.paidAmount(), row.outstandingAmount(),
+                    row.status(), row.createdAt(), row.paidAt()});
         }
         return new ReportTable("Fine Collection",
                 List.of("Fine ID", "Issue ID", "Member ID", "Member", "Book",
-                        "Days Late", "Amount", "Status", "Created", "Paid"), rows);
+                        "Days Late", "Total", "Paid", "Outstanding", "Status",
+                        "Created", "Paid"), rows);
     }
 
     private ReportTable inventoryByCategory() throws DatabaseException {
@@ -82,7 +92,8 @@ public class ReportService {
         Map<String, BigDecimal> totals = new HashMap<>();
         for (ReportDAO.FineCollectionRow fine :
                 reportDAO.findFineCollectionRows("ALL", "")) {
-            totals.merge(fine.status(), fine.amount(), BigDecimal::add);
+            totals.merge("PAID", fine.paidAmount(), BigDecimal::add);
+            totals.merge("UNPAID", fine.outstandingAmount(), BigDecimal::add);
         }
         Map<String, BigDecimal> sortedTotals = new TreeMap<>(totals);
         List<Object[]> rows = sortedTotals.entrySet().stream()
@@ -94,7 +105,9 @@ public class ReportService {
 
     public record ReportTable(String title, List<String> columns, List<Object[]> rows) { }
 
-    public DashboardReport getDashboardReport() throws DatabaseException {
+    public DashboardReport getDashboardReport()
+            throws DatabaseException, InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         ReportDAO.DashboardMetrics metrics = reportDAO.getDashboardMetrics();
         return new DashboardReport(
                 metrics.totalBooks(), metrics.totalCopies(),
@@ -108,23 +121,28 @@ public class ReportService {
                 metrics.cancelledReservations());
     }
 
-    public int getTotalBooks() throws DatabaseException {
+    public int getTotalBooks() throws DatabaseException, InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         return reportDAO.getTotalBooks();
     }
 
-    public int getTotalMembers() throws DatabaseException {
+    public int getTotalMembers() throws DatabaseException, InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         return reportDAO.getTotalMembers();
     }
 
-    public int getActiveIssues() throws DatabaseException {
+    public int getActiveIssues() throws DatabaseException, InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         return reportDAO.getActiveIssues();
     }
 
-    public int getOverdueIssues() throws DatabaseException {
+    public int getOverdueIssues() throws DatabaseException, InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         return reportDAO.getOverdueIssues();
     }
 
-    public double getTotalUnpaidFines() throws DatabaseException {
+    public double getTotalUnpaidFines() throws DatabaseException, InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         return reportDAO.getTotalUnpaidFines();
     }
 
@@ -172,6 +190,21 @@ public class ReportService {
             this.waitingReservations = waitingReservations;
             this.fulfilledReservations = fulfilledReservations;
             this.cancelledReservations = cancelledReservations;
+        }
+
+        /** Creates a report from the backend's already-authorized dashboard DTO. */
+        public static DashboardReport fromApi(int totalBooks, int totalCopies,
+                int availableCopies, int totalMembers, int activeMembers,
+                int pendingMembers, int blockedMembers, int activeIssues,
+                int overdueIssues, int returnedIssues, double unpaidFines,
+                double paidFines, int unpaidFineCount, int totalReservations,
+                int waitingReservations, int fulfilledReservations,
+                int cancelledReservations) {
+            return new DashboardReport(totalBooks, totalCopies, availableCopies,
+                    totalMembers, activeMembers, pendingMembers, blockedMembers,
+                    activeIssues, overdueIssues, returnedIssues, unpaidFines,
+                    paidFines, unpaidFineCount, totalReservations,
+                    waitingReservations, fulfilledReservations, cancelledReservations);
         }
 
         public int getTotalBooks() { return totalBooks; }

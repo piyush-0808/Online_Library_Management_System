@@ -18,7 +18,12 @@ import javax.swing.table.DefaultTableModel;
 import library.management.system.model.Fine;
 import library.management.system.model.Role;
 import library.management.system.model.User;
+import library.management.system.member.Member;
+import library.management.system.exception.DatabaseException;
+import library.management.system.exception.InvalidInputException;
+import library.management.system.service.MemberService;
 import library.management.system.service.FineService;
+import library.management.system.service.AuthorizationService;
 import library.management.system.util.MessageUtil;
 
 public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
@@ -30,6 +35,7 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
 
     private JTable fineTable;
     private DefaultTableModel tableModel;
+    private JButton payButton;
 
     private JTextField memberIdField;
     private JTextField issueIdField;
@@ -39,13 +45,37 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
 
     /* Delegating constructors finish setup before the EDT can dispatch registered callbacks. */
     @SuppressWarnings("this-escape")
-    public FineManagementFrame(User loggedInLibrarian) {
-        this(null, loggedInLibrarian);
+    public FineManagementFrame(User authenticatedUser) {
+        this(resolveMemberScope(authenticatedUser),
+                resolveLibrarian(authenticatedUser));
     }
 
-    @SuppressWarnings("this-escape")
-    public FineManagementFrame(String memberId) {
-        this(memberId, null);
+    private static User resolveLibrarian(User authenticatedUser) {
+        User current = library.management.system.service.BackendHttpClient.getDefault().requireLocalSessionUser(authenticatedUser);
+        return current.getRole() == Role.LIBRARIAN ? current : null;
+    }
+
+    private static String resolveMemberScope(User authenticatedUser) {
+        authenticatedUser = library.management.system.service.BackendHttpClient.getDefault().requireLocalSessionUser(authenticatedUser);
+        if (authenticatedUser == null || authenticatedUser.getUserId() <= 0
+                || (authenticatedUser.getRole() != Role.LIBRARIAN
+                    && authenticatedUser.getRole() != Role.MEMBER)) {
+            throw new IllegalArgumentException(
+                    "A logged-in library account is required.");
+        }
+        if (authenticatedUser.getRole() == library.management.system.model.Role.LIBRARIAN) {
+            return null;
+        }
+        try {
+            Member member = new library.management.system.service.BackendServices.Members()
+                    .findByUserId(authenticatedUser.getUserId())
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Member profile was not found for this account."));
+            return member.getMemberId();
+        } catch (DatabaseException | InvalidInputException ex) {
+            throw new IllegalStateException(
+                    "Could not verify the member profile.", ex);
+        }
     }
 
     @SuppressWarnings("this-escape")
@@ -64,11 +94,11 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
         if (scopedMemberId == null
                 && (loggedInLibrarian == null
                     || loggedInLibrarian.getUserId() <= 0
-                    || loggedInLibrarian.getRole() != Role.LIBRARIAN)) {
+                    || loggedInLibrarian.getRole() != library.management.system.model.Role.LIBRARIAN)) {
             throw new IllegalArgumentException(
                     "A logged-in librarian is required.");
         }
-        fineService = new FineService();
+        fineService = new library.management.system.service.BackendServices.Fines();
 
         initializeUI();
         loadAllFines();
@@ -220,7 +250,9 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
                                 "Issue ID",
                                 "Member ID",
                                 "Days Late",
-                                "Amount",
+                                "Total Amount",
+                                "Paid Amount",
+                                "Outstanding",
                                 "Status",
                                 "Paid At"
                         },
@@ -273,7 +305,7 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
 
         panel.setOpaque(false);
 
-        JButton payButton =
+        payButton =
                 createButton(
                         "Pay Selected Fine"
                 );
@@ -500,7 +532,9 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
                                     "₹ %.2f",
                                     fine.getAmount()
                             ),
-                            fine.getStatus(),
+                            String.format("₹ %.2f", fine.getPaidAmount()),
+                            String.format("₹ %.2f", fine.getOutstandingAmount()),
+                            fine.isPartiallyPaid() ? "PARTIAL" : fine.getStatus(),
                             fine.getPaidAt()
                     }
             );
@@ -556,12 +590,19 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
                                 0
                         )).longValue();
 
+        double selectedOutstanding;
+        try {
+            selectedOutstanding = Double.parseDouble(
+                    String.valueOf(tableModel.getValueAt(modelRow, 6))
+                            .replace("₹", "").trim());
+        } catch (NumberFormatException ex) {
+            MessageUtil.showError(this, "Could not read the outstanding balance.");
+            return;
+        }
+
         String status =
                 String.valueOf(
-                        tableModel.getValueAt(
-                                modelRow,
-                                5
-                        )
+                        tableModel.getValueAt(modelRow, 7)
                 );
 
         if ("PAID".equalsIgnoreCase(status)) {
@@ -589,6 +630,27 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
             return;
         }
 
+        Object paymentValue = javax.swing.JOptionPane.showInputDialog(
+                this,
+                "Outstanding: ₹ " + String.format("%.2f",
+                        selectedOutstanding)
+                        + "\nEnter amount received:",
+                "Fine Payment",
+                javax.swing.JOptionPane.QUESTION_MESSAGE,
+                null,
+                null,
+                String.format("%.2f", selectedOutstanding));
+        if (paymentValue == null) {
+            return;
+        }
+        final double paymentAmount;
+        try {
+            paymentAmount = Double.parseDouble(paymentValue.toString().trim());
+        } catch (NumberFormatException ex) {
+            MessageUtil.showError(this, "Enter a valid payment amount.");
+            return;
+        }
+
         SwingWorker<Boolean, Void> worker =
                 new SwingWorker<>() {
 
@@ -598,12 +660,15 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
 
                         return fineService.payFine(
                                 fineId,
-                                loggedInLibrarian.getUserId()
+                                loggedInLibrarian.getUserId(),
+                                paymentAmount
                         );
                     }
 
                     @Override
                     protected void done() {
+
+                        payButton.setEnabled(true);
 
                         try {
 
@@ -631,6 +696,7 @@ public class FineManagementFrame extends AbstractAsyncTableFrame<List<Fine>> {
                     }
                 };
 
+        payButton.setEnabled(false);
         worker.execute();
     }
 

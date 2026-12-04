@@ -34,7 +34,7 @@ public final class BookSearchFrame extends BaseFrame {
                 700
         );
 
-        bookService = new BookService();
+        bookService = new library.management.system.service.BackendServices.Books();
 
         initializeUI();
         loadBooks();

@@ -2,6 +2,7 @@ package library.management.system.service;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Arrays;
 
 import library.management.system.dao.UserDAO;
 import library.management.system.exception.DatabaseException;
@@ -18,8 +19,10 @@ public class UserService {
     private final UserDAO userDAO;
 
     public UserService() {
-        this.userDAO = new UserDAO();
+        this(false);
     }
+
+    protected UserService(boolean remoteAdapter) { this.userDAO = remoteAdapter ? null : new UserDAO(); }
 
     /**
      * Finds a user by ID.
@@ -29,8 +32,8 @@ public class UserService {
                    InvalidInputException {
 
         validateUserId(userId);
-
-        return userDAO.findById(userId);
+        AuthorizationService.requireAccountScope(userId);
+        return userDAO.findById(userId).map(UserService::withoutPasswordMaterial);
     }
 
     /**
@@ -42,17 +45,17 @@ public class UserService {
                    InvalidInputException {
 
         validateUsername(username);
-
-        return userDAO.findByUsername(username);
+        AuthorizationService.requireLibrarianSession();
+        return userDAO.findByUsername(username).map(UserService::withoutPasswordMaterial);
     }
 
     /**
      * Returns all users.
      */
     public List<User> findAll()
-            throws DatabaseException {
-
-        return userDAO.findAll();
+            throws DatabaseException, InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
+        return userDAO.findAll().stream().map(UserService::withoutPasswordMaterial).toList();
     }
 
     /**
@@ -112,6 +115,8 @@ public class UserService {
                    InvalidInputException,
                    DuplicateRecordException {
 
+        AuthorizationService.requireLibrarianSession();
+
         validateUserDetails(
                 username,
                 password,
@@ -122,20 +127,15 @@ public class UserService {
 
         checkDuplicateUsername(username);
 
-        String salt =
-                PasswordUtil.generateSalt();
-
-        String passwordHash =
-                PasswordUtil.hashPassword(
-                        password,
-                        salt
-                );
+        PasswordUtil.PasswordHash passwordHash = PasswordUtil.hashPassword(password);
 
         User user = new User(
                 0,
                 username,
-                passwordHash,
-                salt,
+                passwordHash.hash(),
+                passwordHash.salt(),
+                passwordHash.scheme(),
+                passwordHash.iterations(),
                 Role.LIBRARIAN,
                 MemberStatus.ACTIVE,
                 fullName,
@@ -156,6 +156,7 @@ public class UserService {
                    InvalidInputException {
 
         validateUserId(userId);
+        AuthorizationService.requireLibrarianSession();
 
         if (status == null) {
             throw new InvalidInputException(
@@ -209,16 +210,34 @@ public class UserService {
             throws DatabaseException,
                    InvalidInputException,
                    DuplicateRecordException {
+        char[] current = currentPassword == null ? null : currentPassword.toCharArray();
+        char[] replacement = newPassword == null ? null : newPassword.toCharArray();
+        try {
+            return changePassword(userId, current, replacement);
+        } finally {
+            if (current != null) Arrays.fill(current, '\0');
+            if (replacement != null) Arrays.fill(replacement, '\0');
+        }
+    }
+
+    public boolean changePassword(
+            long userId,
+            char[] currentPassword,
+            char[] newPassword)
+            throws DatabaseException,
+                   InvalidInputException,
+                   DuplicateRecordException {
 
         validateUserId(userId);
+        AuthorizationService.requireCurrentUser(userId);
 
-        if (!Validator.isNotBlank(currentPassword)) {
+        if (currentPassword == null || currentPassword.length == 0) {
             throw new InvalidInputException(
                     "Current password cannot be empty."
             );
         }
 
-        if (!Validator.isValidPassword(newPassword)) {
+        if (newPassword == null || newPassword.length < 6) {
             throw new InvalidInputException(
                     "New password must contain at least 6 characters."
             );
@@ -238,26 +257,29 @@ public class UserService {
         if (!PasswordUtil.verifyPassword(
                 currentPassword,
                 user.getSalt(),
-                user.getPasswordHash())) {
+                user.getPasswordHash(),
+                user.getPasswordScheme(),
+                user.getPasswordIterations())) {
 
             throw new InvalidInputException(
                     "Current password is incorrect."
             );
         }
 
-        String newSalt =
-                PasswordUtil.generateSalt();
+        PasswordUtil.PasswordHash newHash = PasswordUtil.hashPassword(newPassword);
 
-        String newHash =
-                PasswordUtil.hashPassword(
-                        newPassword,
-                        newSalt
-                );
-
-        user.setSalt(newSalt);
-        user.setPasswordHash(newHash);
+        user.setSalt(newHash.salt());
+        user.setPasswordHash(newHash.hash());
+        user.setPasswordScheme(newHash.scheme());
+        user.setPasswordIterations(newHash.iterations());
 
         return userDAO.update(user);
+    }
+
+    private static User withoutPasswordMaterial(User user) {
+        return new User(user.getUserId(), user.getUsername(), null, null,
+                null, 0, user.getRole(), user.getStatus(), user.getFullName(),
+                user.getEmail(), user.getPhone());
     }
 
     /**
@@ -272,6 +294,7 @@ public class UserService {
                    InvalidInputException {
 
         validateUserId(userId);
+        AuthorizationService.requireCurrentUser(userId);
 
         if (!Validator.isNotBlank(fullName)) {
             throw new InvalidInputException(

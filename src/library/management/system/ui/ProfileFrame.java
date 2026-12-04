@@ -5,6 +5,7 @@ import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.util.Arrays;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -15,6 +16,7 @@ import javax.swing.SwingWorker;
 
 import library.management.system.model.User;
 import library.management.system.service.UserService;
+import library.management.system.service.AuthorizationService;
 import library.management.system.util.MessageUtil;
 
 public final class ProfileFrame extends BaseFrame {
@@ -39,8 +41,8 @@ public final class ProfileFrame extends BaseFrame {
                 650
         );
 
-        this.loggedInUser = user;
-        this.userService = new UserService();
+        this.loggedInUser = library.management.system.service.BackendHttpClient.getDefault().requireLocalSessionUser(user);
+        this.userService = new library.management.system.service.BackendServices.Users();
 
         initializeUI();
         loadProfile();
@@ -399,24 +401,14 @@ public final class ProfileFrame extends BaseFrame {
 
     private void changePassword() {
 
-        String oldPassword =
-                new String(
-                        oldPasswordField.getPassword()
-                );
+        char[] oldPassword = oldPasswordField.getPassword();
+        char[] newPassword = newPasswordField.getPassword();
+        char[] confirmPassword = confirmPasswordField.getPassword();
 
-        String newPassword =
-                new String(
-                        newPasswordField.getPassword()
-                );
-
-        String confirmPassword =
-                new String(
-                        confirmPasswordField.getPassword()
-                );
-
-        if (oldPassword.isEmpty()
-                || newPassword.isEmpty()
-                || confirmPassword.isEmpty()) {
+        if (oldPassword.length == 0
+                || newPassword.length == 0
+                || confirmPassword.length == 0) {
+            clearPasswordArrays(oldPassword, newPassword, confirmPassword);
 
             MessageUtil.showWarning(
                     this,
@@ -426,8 +418,8 @@ public final class ProfileFrame extends BaseFrame {
             return;
         }
 
-        if (!newPassword.equals(
-                confirmPassword)) {
+        if (!Arrays.equals(newPassword, confirmPassword)) {
+            clearPasswordArrays(oldPassword, newPassword, confirmPassword);
 
             MessageUtil.showError(
                     this,
@@ -486,11 +478,22 @@ public final class ProfileFrame extends BaseFrame {
                         } catch (Exception e) {
 
                             showError(e);
+                        } finally {
+                            clearPasswordArrays(oldPassword, newPassword, confirmPassword);
+                            oldPasswordField.setText("");
+                            newPasswordField.setText("");
+                            confirmPasswordField.setText("");
                         }
                     }
                 };
 
         worker.execute();
+    }
+
+    private static void clearPasswordArrays(char[]... passwords) {
+        for (char[] password : passwords) {
+            Arrays.fill(password, '\0');
+        }
     }
 
     private void showError(

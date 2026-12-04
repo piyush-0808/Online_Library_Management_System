@@ -12,8 +12,14 @@ import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.table.DefaultTableModel;
 
+import library.management.system.exception.DatabaseException;
+import library.management.system.exception.InvalidInputException;
+import library.management.system.member.Member;
 import library.management.system.model.Issue;
+import library.management.system.model.Role;
+import library.management.system.model.User;
 import library.management.system.service.IssueService;
+import library.management.system.service.MemberService;
 import library.management.system.util.MessageUtil;
 
 public class BorrowingHistoryFrame extends AbstractAsyncTableFrame<List<Issue>> {
@@ -28,13 +34,9 @@ public class BorrowingHistoryFrame extends AbstractAsyncTableFrame<List<Issue>> 
     private JTextField memberIdField;
     private String requestedMemberId;
 
-    public BorrowingHistoryFrame(String memberId) {
-        this(memberId, false);
-    }
-
     /* UI construction registers callbacks, which Swing invokes only after construction. */
     @SuppressWarnings("this-escape")
-    public BorrowingHistoryFrame(String memberId, boolean memberScopeOnly) {
+    public BorrowingHistoryFrame(User authenticatedUser) {
 
         super(
                 "Library Management System - Borrowing History",
@@ -42,12 +44,32 @@ public class BorrowingHistoryFrame extends AbstractAsyncTableFrame<List<Issue>> 
                 700
         );
 
-        this.memberId = memberId;
-        this.memberScopeOnly = memberScopeOnly;
-        this.issueService = new IssueService();
+        if (authenticatedUser == null || authenticatedUser.getUserId() <= 0
+                || (authenticatedUser.getRole() != Role.LIBRARIAN
+                    && authenticatedUser.getRole() != Role.MEMBER)) {
+            throw new IllegalArgumentException(
+                    "A logged-in library account is required.");
+        }
+        this.memberScopeOnly = authenticatedUser.getRole() == Role.MEMBER;
+        this.memberId = memberScopeOnly
+                ? resolveMemberId(authenticatedUser) : null;
+        this.issueService = new library.management.system.service.BackendServices.Issues();
 
         initializeUI();
         loadHistory();
+    }
+
+    private static String resolveMemberId(User authenticatedUser) {
+        try {
+            Member member = new library.management.system.service.BackendServices.Members()
+                    .findByUserId(authenticatedUser.getUserId())
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Member profile was not found for this account."));
+            return member.getMemberId();
+        } catch (DatabaseException | InvalidInputException ex) {
+            throw new IllegalStateException(
+                    "Could not verify the member profile.", ex);
+        }
     }
 
     private void initializeUI() {

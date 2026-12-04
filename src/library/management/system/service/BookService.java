@@ -28,8 +28,10 @@ public class BookService {
     private final BookDAO bookDAO;
 
     public BookService() {
-        this.bookDAO = new BookDAO();
+        this(false);
     }
+
+    protected BookService(boolean remoteAdapter) { this.bookDAO = remoteAdapter ? null : new BookDAO(); }
 
     /**
      * Adds a normal borrowable book.
@@ -47,6 +49,8 @@ public class BookService {
             throws InvalidInputException,
             DuplicateRecordException,
             DatabaseException {
+
+        AuthorizationService.requireLibrarianSession();
 
         validateBook(
                 isbn,
@@ -99,6 +103,8 @@ public class BookService {
             throws InvalidInputException,
             DuplicateRecordException,
             DatabaseException {
+
+        AuthorizationService.requireLibrarianSession();
 
         validateBook(
                 isbn,
@@ -204,6 +210,8 @@ public class BookService {
             DuplicateRecordException,
             DatabaseException {
 
+        AuthorizationService.requireLibrarianSession();
+
         if (book == null) {
             throw new InvalidInputException(
                     "Book cannot be null.");
@@ -269,6 +277,8 @@ public class BookService {
     public boolean deleteBook(int bookId)
             throws InvalidInputException,
             DatabaseException {
+
+        AuthorizationService.requireLibrarianSession();
 
         if (bookId <= 0) {
             throw new InvalidInputException(

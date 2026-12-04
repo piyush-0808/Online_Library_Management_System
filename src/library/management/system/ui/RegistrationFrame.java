@@ -48,7 +48,7 @@ public final class RegistrationFrame extends BaseFrame {
                 700
         );
 
-        memberService = new MemberService();
+        memberService = new library.management.system.service.BackendServices.Members();
 
         initializeUI();
     }

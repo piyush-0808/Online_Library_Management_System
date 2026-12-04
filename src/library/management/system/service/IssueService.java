@@ -26,11 +26,20 @@ public class IssueService {
     private static final ConcurrentHashMap<Long, ReentrantLock> BOOK_LOCKS =
             new ConcurrentHashMap<>();
 
-    private final IssueDAO issueDAO = new IssueDAO();
-    private final MemberService memberService = new MemberService();
-    private final BookService bookService = new BookService();
-    private final FineService fineService = new FineService();
-    private final ReservationService reservationService = new ReservationService();
+    private final IssueDAO issueDAO;
+    private final MemberService memberService;
+    private final BookService bookService;
+    private final FineService fineService;
+    private final ReservationService reservationService;
+
+    public IssueService() { this(false); }
+    protected IssueService(boolean remoteAdapter) {
+        issueDAO = remoteAdapter ? null : new IssueDAO();
+        memberService = remoteAdapter ? null : new MemberService();
+        bookService = remoteAdapter ? null : new BookService();
+        fineService = remoteAdapter ? null : new FineService();
+        reservationService = remoteAdapter ? null : new ReservationService();
+    }
 
     public Issue issueBook(
             String memberId,
@@ -57,6 +66,7 @@ public class IssueService {
             Integer requestedLoanDays)
             throws LibraryException {
         validateIssueInput(memberId, bookId, librarianId);
+        AuthorizationService.requireActiveLibrarian(librarianId);
         if (bookId > Integer.MAX_VALUE) {
             throw new InvalidInputException("Invalid book ID.");
         }
@@ -133,6 +143,7 @@ public class IssueService {
         if (librarianId <= 0) {
             throw new InvalidInputException("Invalid librarian ID.");
         }
+        AuthorizationService.requireActiveLibrarian(librarianId);
 
         Issue issue = issueDAO.findById(issueId)
                 .orElseThrow(() -> new InvalidInputException(
@@ -171,20 +182,47 @@ public class IssueService {
     }
 
     public List<Issue> getIssuesByMember(String memberId)
-            throws library.management.system.exception.DatabaseException {
+            throws library.management.system.exception.DatabaseException,
+                   InvalidInputException {
         if (memberId == null || memberId.isBlank()) {
             return List.of();
         }
+        AuthorizationService.requireMemberScope(memberId);
         return issueDAO.findByMemberId(memberId.trim());
     }
 
+    /** Returns active borrowing rows scoped by a member ID in SQL. */
+    public List<Issue> getActiveIssuesByMemberId(String memberId)
+            throws library.management.system.exception.DatabaseException,
+                   InvalidInputException {
+        if (memberId == null || memberId.isBlank()) {
+            throw new InvalidInputException("Member ID is required.");
+        }
+        AuthorizationService.requireMemberScope(memberId);
+        return issueDAO.findActiveByMemberId(memberId.trim());
+    }
+
     public int refreshOverdueStatuses()
-            throws library.management.system.exception.DatabaseException {
+            throws library.management.system.exception.DatabaseException,
+                   InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         return issueDAO.refreshOverdueStatuses();
     }
 
+    public int refreshOverdueStatusesByMemberId(String memberId)
+            throws library.management.system.exception.DatabaseException,
+                   InvalidInputException {
+        if (memberId == null || memberId.isBlank()) {
+            throw new InvalidInputException("Member ID is required.");
+        }
+        AuthorizationService.requireMemberScope(memberId);
+        return issueDAO.refreshOverdueStatusesByMemberId(memberId.trim());
+    }
+
     public List<Issue> getActiveIssues()
-            throws library.management.system.exception.DatabaseException {
+            throws library.management.system.exception.DatabaseException,
+                   InvalidInputException {
+        AuthorizationService.requireLibrarianSession();
         return issueDAO.findAll().stream()
                 .filter(issue -> issue.getStatus() == IssueStatus.ISSUED
                         || issue.getStatus() == IssueStatus.OVERDUE)

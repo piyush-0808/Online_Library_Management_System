@@ -19,8 +19,10 @@ import library.management.system.model.Role;
 import library.management.system.model.User;
 import library.management.system.member.Member;
 import library.management.system.exception.DatabaseException;
+import library.management.system.exception.InvalidInputException;
 import library.management.system.service.MemberService;
 import library.management.system.service.ReservationService;
+import library.management.system.service.AuthorizationService;
 import library.management.system.util.MessageUtil;
 
 public final class ReservationManagementFrame extends BaseFrame {
@@ -43,30 +45,24 @@ public final class ReservationManagementFrame extends BaseFrame {
                 760
         );
 
-        if (authenticatedUser == null
-                || authenticatedUser.getUserId() <= 0
-                || (authenticatedUser.getRole() != Role.LIBRARIAN
-                    && authenticatedUser.getRole() != Role.MEMBER)) {
-            throw new IllegalArgumentException(
-                    "A logged-in library account is required.");
-        }
+        authenticatedUser = library.management.system.service.BackendHttpClient.getDefault().requireLocalSessionUser(authenticatedUser);
 
-        if (authenticatedUser.getRole() == Role.LIBRARIAN) {
+        if (authenticatedUser.getRole() == library.management.system.model.Role.LIBRARIAN) {
             this.scopedMemberId = null;
         } else {
             try {
-                Member member = new MemberService()
+                Member member = new library.management.system.service.BackendServices.Members()
                         .findByUserId(authenticatedUser.getUserId())
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "Member profile was not found for this account."));
                 this.scopedMemberId = member.getMemberId();
-            } catch (DatabaseException ex) {
+            } catch (DatabaseException | InvalidInputException ex) {
                 throw new IllegalStateException(
                         "Could not verify the member profile.", ex);
             }
         }
 
-        reservationService = new ReservationService();
+        reservationService = new library.management.system.service.BackendServices.Reservations();
 
         initializeUI();
         loadReservations();

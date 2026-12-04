@@ -7,6 +7,7 @@ import java.awt.GridLayout;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -25,6 +26,8 @@ import library.management.system.service.AuthenticationService;
 import library.management.system.service.FineService;
 import library.management.system.service.IssueService;
 import library.management.system.service.ReservationService;
+import library.management.system.service.AuthorizationService;
+import library.management.system.service.AuthenticatedSession;
 import library.management.system.util.MessageUtil;
 
 public final class MemberDashboardFrame extends BaseFrame {
@@ -48,6 +51,7 @@ public final class MemberDashboardFrame extends BaseFrame {
 
     private volatile boolean clockRunning;
     private transient Thread clockThread;
+    private final AtomicLong dashboardRefreshSequence = new AtomicLong();
 
     public MemberDashboardFrame(User user) {
 
@@ -57,19 +61,19 @@ public final class MemberDashboardFrame extends BaseFrame {
                 760
         );
 
-        this.loggedInUser = user;
+        this.loggedInUser = library.management.system.service.BackendHttpClient.getDefault().requireLocalSessionUser(user);
 
         this.authenticationService =
-                new AuthenticationService();
+                new library.management.system.service.BackendServices.Authentication();
 
         this.issueService =
-                new IssueService();
+                new library.management.system.service.BackendServices.Issues();
 
         this.fineService =
-                new FineService();
+                new library.management.system.service.BackendServices.Fines();
 
         this.reservationService =
-                new ReservationService();
+                new library.management.system.service.BackendServices.Reservations();
 
         loadMember();
     }
@@ -335,13 +339,12 @@ public final class MemberDashboardFrame extends BaseFrame {
 
         historyButton.addActionListener(
                 e -> openModule(
-                        new BorrowingHistoryFrame(
-                                member.getMemberId(), true))
+                        new BorrowingHistoryFrame(loggedInUser))
         );
 
         finesButton.addActionListener(
                 e -> openModule(
-                        new FineManagementFrame(member.getMemberId()))
+                        new FineManagementFrame(loggedInUser))
         );
 
         reservationsButton.addActionListener(
@@ -460,6 +463,7 @@ public final class MemberDashboardFrame extends BaseFrame {
     }
 
     private void loadDashboardData() {
+        long request = dashboardRefreshSequence.incrementAndGet();
 
         Thread dataThread =
                 new Thread(
@@ -467,18 +471,15 @@ public final class MemberDashboardFrame extends BaseFrame {
 
                             try {
 
+                                issueService.refreshOverdueStatusesByMemberId(
+                                        member.getMemberId());
+                                fineService.refreshOverdueFinesForMember(
+                                        member.getMemberId());
+
                                 List<Issue> issues =
                                         issueService
-                                                .getActiveIssues()
-                                                .stream()
-                                                .filter(
-                                                        issue ->
-                                                                member.getMemberId()
-                                                                        .equals(
-                                                                                issue.getMemberId()
-                                                                        )
-                                                )
-                                                .toList();
+                                                .getActiveIssuesByMemberId(
+                                                        member.getMemberId());
 
                                 List<Fine> fines =
                                         fineService
@@ -502,12 +503,15 @@ public final class MemberDashboardFrame extends BaseFrame {
                                 double unpaidAmount =
                                         fines.stream()
                                                 .mapToDouble(
-                                                        Fine::getAmount
+                                                        Fine::getOutstandingAmount
                                                 )
                                                 .sum();
 
                                 SwingUtilities.invokeLater(
                                         () -> {
+                                            if (request != dashboardRefreshSequence.get()) {
+                                                return;
+                                            }
 
                                             borrowedBooksLabel
                                                     .setText(
@@ -604,6 +608,8 @@ public final class MemberDashboardFrame extends BaseFrame {
 
     private void logout() {
 
+        library.management.system.service.BackendHttpClient.getDefault().logoutBestEffort();
+
         clockRunning = false;
 
         if (clockThread != null) {
@@ -636,6 +642,7 @@ public final class MemberDashboardFrame extends BaseFrame {
     @Override
     public void dispose() {
 
+        library.management.system.service.BackendHttpClient.getDefault().logoutBestEffort();
         clockRunning = false;
 
         if (clockThread != null) {

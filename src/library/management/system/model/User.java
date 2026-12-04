@@ -6,6 +6,8 @@ public class User {
     private String username;
     private String passwordHash;
     private String salt;
+    private String passwordScheme;
+    private int passwordIterations;
 
     private Role role;
     private MemberStatus status;
@@ -30,6 +32,8 @@ public class User {
             username,
             passwordHash,
             salt,
+            null,
+            0,
             role,
             status,
             null,
@@ -43,6 +47,8 @@ public class User {
             String username,
             String passwordHash,
             String salt,
+            String passwordScheme,
+            int passwordIterations,
             Role role,
             MemberStatus status,
             String fullName,
@@ -53,6 +59,8 @@ public class User {
         this.username = username;
         this.passwordHash = passwordHash;
         this.salt = salt;
+        this.passwordScheme = passwordScheme;
+        this.passwordIterations = passwordIterations;
         this.role = role;
         this.status = status;
         this.fullName = fullName;
@@ -90,6 +98,22 @@ public class User {
 
     public void setSalt(String salt) {
         this.salt = salt;
+    }
+
+    public String getPasswordScheme() {
+        return passwordScheme;
+    }
+
+    public void setPasswordScheme(String passwordScheme) {
+        this.passwordScheme = passwordScheme;
+    }
+
+    public int getPasswordIterations() {
+        return passwordIterations;
+    }
+
+    public void setPasswordIterations(int passwordIterations) {
+        this.passwordIterations = passwordIterations;
     }
 
     public Role getRole() {

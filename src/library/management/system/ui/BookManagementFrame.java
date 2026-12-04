@@ -28,6 +28,7 @@ import library.management.system.model.ItemCategory;
 import library.management.system.model.Role;
 import library.management.system.model.User;
 import library.management.system.service.BookService;
+import library.management.system.service.AuthorizationService;
 import library.management.system.util.MessageUtil;
 
 public final class BookManagementFrame extends BaseFrame {
@@ -60,14 +61,9 @@ public final class BookManagementFrame extends BaseFrame {
                 760
         );
 
-        if (authenticatedUser == null
-                || authenticatedUser.getUserId() <= 0
-                || authenticatedUser.getRole() != Role.LIBRARIAN) {
-            throw new IllegalArgumentException(
-                    "A logged-in librarian is required to manage books.");
-        }
+        library.management.system.service.BackendHttpClient.getDefault().requireLocalUser(authenticatedUser, library.management.system.model.Role.LIBRARIAN);
 
-        bookService = new BookService();
+        bookService = new library.management.system.service.BackendServices.Books();
 
         initializeUI();
         loadBooks();

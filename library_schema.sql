@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS users (
     username VARCHAR(50) NOT NULL UNIQUE,
     password_hash VARCHAR(64) NOT NULL,
     password_salt VARCHAR(32) NOT NULL,
+    password_scheme VARCHAR(32) NOT NULL DEFAULT 'PBKDF2WithHmacSHA256',
+    password_iterations INT NOT NULL DEFAULT 600000,
     role ENUM('LIBRARIAN', 'MEMBER') NOT NULL,
     status ENUM('PENDING', 'ACTIVE', 'BLOCKED') NOT NULL DEFAULT 'PENDING',
     full_name VARCHAR(100) NOT NULL,
@@ -33,6 +35,42 @@ CREATE TABLE IF NOT EXISTS users (
     INDEX idx_users_role (role),
     INDEX idx_users_status (status)
 );
+
+-- Existing installations: mark rows without scheme metadata as legacy, then
+-- make PBKDF2 the default for any new accounts created after this migration.
+SET @has_password_scheme = (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'users'
+      AND column_name = 'password_scheme'
+);
+SET @password_scheme_migration = IF(
+    @has_password_scheme = 0,
+    'ALTER TABLE users ADD COLUMN password_scheme VARCHAR(32) NOT NULL DEFAULT ''LEGACY_SHA256_SALT_PREFIX''',
+    'SELECT 1'
+);
+PREPARE password_scheme_stmt FROM @password_scheme_migration;
+EXECUTE password_scheme_stmt;
+DEALLOCATE PREPARE password_scheme_stmt;
+
+SET @has_password_iterations = (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'users'
+      AND column_name = 'password_iterations'
+);
+SET @password_iterations_migration = IF(
+    @has_password_iterations = 0,
+    'ALTER TABLE users ADD COLUMN password_iterations INT NOT NULL DEFAULT 0',
+    'SELECT 1'
+);
+PREPARE password_iterations_stmt FROM @password_iterations_migration;
+EXECUTE password_iterations_stmt;
+DEALLOCATE PREPARE password_iterations_stmt;
+
+ALTER TABLE users ALTER COLUMN password_scheme
+    SET DEFAULT 'PBKDF2WithHmacSHA256';
+ALTER TABLE users ALTER COLUMN password_iterations SET DEFAULT 600000;
 
 
 -- ============================================================
@@ -202,6 +240,7 @@ CREATE TABLE IF NOT EXISTS fines (
     member_id VARCHAR(20) NOT NULL,
     days_late INT NOT NULL DEFAULT 0,
     amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
     status ENUM('UNPAID', 'PAID') NOT NULL DEFAULT 'UNPAID',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     paid_at TIMESTAMP NULL,
@@ -225,6 +264,9 @@ CREATE TABLE IF NOT EXISTS fines (
     CONSTRAINT chk_fines_days_late
         CHECK (days_late >= 0),
 
+    CONSTRAINT chk_fines_paid_amount
+        CHECK (paid_amount >= 0 AND paid_amount <= amount),
+
     CONSTRAINT chk_fines_amount
         CHECK (amount >= 0),
 
@@ -235,14 +277,31 @@ CREATE TABLE IF NOT EXISTS fines (
         (status)
 );
 
+-- Upgrade an existing installation without dropping or rewriting fine records.
+SET @fine_paid_amount_exists = (
+    SELECT COUNT(*)
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'fines'
+      AND column_name = 'paid_amount'
+);
+SET @fine_paid_amount_ddl = IF(
+    @fine_paid_amount_exists = 0,
+    'ALTER TABLE fines ADD COLUMN paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER amount',
+    'SELECT 1'
+);
+PREPARE fine_paid_amount_stmt FROM @fine_paid_amount_ddl;
+EXECUTE fine_paid_amount_stmt;
+DEALLOCATE PREPARE fine_paid_amount_stmt;
+
 
 -- ============================================================
 -- DEFAULT LIBRARIAN
 -- username: admin
--- password: admin123
+-- The seeded librarian uses a precomputed PBKDF2 hash; no plaintext password is stored here.
 --
 -- Password hash generated using:
--- SHA-256(salt + password)
+-- PBKDF2WithHmacSHA256, 600000 iterations, 256-bit output
 -- ============================================================
 
 INSERT INTO users
@@ -250,6 +309,8 @@ INSERT INTO users
     username,
     password_hash,
     password_salt,
+    password_scheme,
+    password_iterations,
     role,
     status,
     full_name,
@@ -258,8 +319,10 @@ INSERT INTO users
 )
 SELECT
     'admin',
-    'f64ac4ea937878afb4f803f962f46c5722a602fb774f7e944c59a05cda59c07d',
-    '0622044f39f77bde4af6dff19e811eac',
+    '2a3f407b6751cb676f2ff0a70d4d5a4cdeaa75157eb208603a2b791b64e049c8',
+    '722897cd980e4c9c0f8960f60f934c1b',
+    'PBKDF2WithHmacSHA256',
+    600000,
     'LIBRARIAN',
     'ACTIVE',
     'System Administrator',
@@ -276,11 +339,12 @@ WHERE NOT EXISTS (
 -- MYSQL APPLICATION USER
 -- ============================================================
 
+-- Replace this placeholder with a unique local password before running this script.
 CREATE USER IF NOT EXISTS
     'libuser'@'localhost'
-IDENTIFIED BY 'lib123';
+IDENTIFIED BY 'REPLACE_WITH_UNIQUE_PASSWORD';
 
-GRANT ALL PRIVILEGES
+GRANT SELECT, INSERT, UPDATE, DELETE, ALTER
     ON library_db.*
     TO 'libuser'@'localhost';
 

@@ -6,6 +6,7 @@ import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.util.Arrays;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -42,7 +43,7 @@ public final class LoginFrame extends BaseFrame {
         );
 
         authenticationService =
-                new AuthenticationService();
+                new library.management.system.service.BackendServices.Authentication();
 
         initializeUI();
     }
@@ -379,12 +380,11 @@ public final class LoginFrame extends BaseFrame {
                         .getText()
                         .trim();
 
-        String password =
-                new String(
-                        passwordField.getPassword()
-                );
+        char[] password = passwordField.getPassword();
 
         if (!Validator.isValidUsername(username)) {
+            Arrays.fill(password, '\0');
+            passwordField.setText("");
 
             MessageUtil.showWarning(
                     this,
@@ -396,7 +396,8 @@ public final class LoginFrame extends BaseFrame {
             return;
         }
 
-        if (!Validator.isNotBlank(password)) {
+        if (password.length == 0) {
+            Arrays.fill(password, '\0');
 
             MessageUtil.showWarning(
                     this,
@@ -416,11 +417,11 @@ public final class LoginFrame extends BaseFrame {
                     @Override
                     protected User doInBackground()
                             throws Exception {
-
-                        return authenticationService.authenticate(
-                                username,
-                                password
-                        );
+                        try {
+                            return authenticationService.authenticate(username, password);
+                        } finally {
+                            Arrays.fill(password, '\0');
+                        }
                     }
 
                     @Override
@@ -476,7 +477,7 @@ public final class LoginFrame extends BaseFrame {
     private void openDashboard(
             User user) {
 
-        if (user.getRole() == Role.LIBRARIAN) {
+        if (user.getRole() == library.management.system.model.Role.LIBRARIAN) {
 
             LibrarianDashboardFrame dashboard =
                     new LibrarianDashboardFrame(

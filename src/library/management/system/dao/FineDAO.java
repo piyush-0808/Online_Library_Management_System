@@ -31,6 +31,7 @@ public class FineDAO implements GenericDAO<Fine, Long> {
                        member_id,
                        days_late,
                        amount,
+                       paid_amount,
                        status,
                        paid_at,
                        paid_by
@@ -72,6 +73,7 @@ public class FineDAO implements GenericDAO<Fine, Long> {
                        member_id,
                        days_late,
                        amount,
+                       paid_amount,
                        status,
                        paid_at,
                        paid_by
@@ -107,8 +109,8 @@ public class FineDAO implements GenericDAO<Fine, Long> {
 
         String sql = """
                 INSERT INTO fines
-                (issue_id, member_id, days_late, amount, status)
-                VALUES (?, ?, ?, ?, ?)
+                (issue_id, member_id, days_late, amount, paid_amount, status)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """;
 
         try (Connection connection = dbConnection.getConnection();
@@ -121,7 +123,8 @@ public class FineDAO implements GenericDAO<Fine, Long> {
             statement.setString(2, fine.getMemberId());
             statement.setInt(3, fine.getDaysLate());
             statement.setDouble(4, fine.getAmount());
-            statement.setString(5, fine.getStatus());
+            statement.setDouble(5, fine.getPaidAmount());
+            statement.setString(6, fine.getStatus());
 
             statement.executeUpdate();
 
@@ -173,6 +176,7 @@ public class FineDAO implements GenericDAO<Fine, Long> {
                 UPDATE fines
                 SET days_late = ?,
                     amount = ?,
+                    paid_amount = ?,
                     status = ?,
                     paid_at = ?,
                     paid_by = ?
@@ -185,31 +189,32 @@ public class FineDAO implements GenericDAO<Fine, Long> {
 
             statement.setInt(1, fine.getDaysLate());
             statement.setDouble(2, fine.getAmount());
-            statement.setString(3, fine.getStatus());
+            statement.setDouble(3, fine.getPaidAmount());
+            statement.setString(4, fine.getStatus());
 
             if (fine.getPaidAt() != null) {
                 statement.setDate(
-                        4,
+                        5,
                         Date.valueOf(fine.getPaidAt())
                 );
             } else {
-                statement.setNull(4, java.sql.Types.DATE);
+                statement.setNull(5, java.sql.Types.DATE);
             }
 
             if (fine.getPaidBy() != null) {
                 statement.setLong(
-                        5,
+                        6,
                         fine.getPaidBy()
                 );
             } else {
                 statement.setNull(
-                        5,
+                        6,
                         java.sql.Types.BIGINT
                 );
             }
 
             statement.setLong(
-                    6,
+                    7,
                     fine.getFineId()
             );
 
@@ -258,6 +263,7 @@ public class FineDAO implements GenericDAO<Fine, Long> {
                        member_id,
                        days_late,
                        amount,
+                       paid_amount,
                        status,
                        paid_at,
                        paid_by
@@ -282,6 +288,7 @@ public class FineDAO implements GenericDAO<Fine, Long> {
                        member_id,
                        days_late,
                        amount,
+                       paid_amount,
                        status,
                        paid_at,
                        paid_by
@@ -302,7 +309,7 @@ public class FineDAO implements GenericDAO<Fine, Long> {
             throws DatabaseException {
 
         String sql = """
-                SELECT COALESCE(SUM(amount), 0)
+                SELECT COALESCE(SUM(GREATEST(amount - paid_amount, 0)), 0)
                 FROM fines
                 WHERE member_id = ?
                   AND status = 'UNPAID'
@@ -339,7 +346,8 @@ public class FineDAO implements GenericDAO<Fine, Long> {
 
         String sql = """
                 UPDATE fines
-                SET status = 'PAID',
+                SET paid_amount = amount,
+                    status = 'PAID',
                     paid_at = CURRENT_TIMESTAMP,
                     paid_by = ?
                 WHERE fine_id = ?
@@ -363,6 +371,33 @@ public class FineDAO implements GenericDAO<Fine, Long> {
         }
     }
 
+    /** Applies a partial or full payment atomically without allowing overpayment. */
+    public boolean applyPayment(long fineId, long librarianId, double paymentAmount)
+            throws DatabaseException {
+        String sql = """
+                UPDATE fines
+                SET status = IF(paid_amount + ? >= amount, 'PAID', 'UNPAID'),
+                    paid_at = IF(paid_amount + ? >= amount, CURRENT_TIMESTAMP, NULL),
+                    paid_by = IF(paid_amount + ? >= amount, ?, paid_by),
+                    paid_amount = paid_amount + ?
+                WHERE fine_id = ? AND status = 'UNPAID'
+                  AND paid_amount + ? <= amount
+                """;
+        try (Connection connection = dbConnection.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setDouble(1, paymentAmount);
+            statement.setDouble(2, paymentAmount);
+            statement.setDouble(3, paymentAmount);
+            statement.setLong(4, librarianId);
+            statement.setDouble(5, paymentAmount);
+            statement.setLong(6, fineId);
+            statement.setDouble(7, paymentAmount);
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new DatabaseException("Could not record fine payment.", e);
+        }
+    }
+
     public Optional<Fine> findByIssueId(
             long issueId)
             throws DatabaseException {
@@ -373,6 +408,7 @@ public class FineDAO implements GenericDAO<Fine, Long> {
                        member_id,
                        days_late,
                        amount,
+                       paid_amount,
                        status,
                        paid_at,
                        paid_by
@@ -453,13 +489,21 @@ public class FineDAO implements GenericDAO<Fine, Long> {
             paidBy = paidByValue;
         }
 
+        String status = resultSet.getString("status");
+        double amount = resultSet.getDouble("amount");
+        double paidAmount = resultSet.getDouble("paid_amount");
+        // Legacy PAID rows predate paid_amount; their full amount was settled.
+        if ("PAID".equalsIgnoreCase(status)) {
+            paidAmount = amount;
+        }
         return new Fine(
                 resultSet.getLong("fine_id"),
                 resultSet.getLong("issue_id"),
                 resultSet.getString("member_id"),
                 resultSet.getInt("days_late"),
-                resultSet.getDouble("amount"),
-                resultSet.getString("status"),
+                amount,
+                paidAmount,
+                status,
                 paidDate != null
                         ? paidDate.toLocalDate()
                         : null,

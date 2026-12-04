@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="LibraryManagementBackend" default="war" basedir=".">
+    <description>Ant build for the Tomcat 10.1 Jakarta Servlet backend.</description>
+
+    <property name="src.dir" location="src"/>
+    <property name="web.dir" location="web"/>
+    <property name="lib.dir" location="lib"/>
+    <property name="build.dir" location="build"/>
+    <property name="build.classes.dir" location="${build.dir}/classes"/>
+    <property name="dist.dir" location="dist"/>
+    <property name="war.file" location="${dist.dir}/LibraryManagementBackend.war"/>
+    <property name="core.jar" location="${build.dir}/library-core.jar"/>
+    <property name="desktop.build.file" location="../build.xml"/>
+    <property name="desktop.classes.dir" location="../build/classes"/>
+    <property name="mysql.connector.jar" location="../lib/mysql-connector-j.jar"/>
+    <property name="servlet.api.jar" location="${lib.dir}/jakarta.servlet-api-6.0.0.jar"/>
+    <property name="gson.jar" location="${lib.dir}/gson-2.11.0.jar"/>
+
+    <path id="compile.classpath">
+        <pathelement location="${servlet.api.jar}"/>
+        <pathelement location="${gson.jar}"/>
+        <pathelement location="${core.jar}"/>
+        <pathelement location="${mysql.connector.jar}"/>
+    </path>
+
+    <target name="init">
+        <available file="${servlet.api.jar}" property="servlet.api.present"/>
+        <available file="${gson.jar}" property="gson.present"/>
+        <fail unless="servlet.api.present" message="Jakarta Servlet API 6.0 JAR is required in backend/lib for compilation (it is excluded from the WAR)."/>
+        <fail unless="gson.present" message="Gson is required in backend/lib for JSON support."/>
+    </target>
+
+    <target name="clean">
+        <delete dir="${build.dir}" quiet="true"/>
+        <delete dir="${dist.dir}" quiet="true"/>
+    </target>
+
+    <target name="prepare-core" depends="init">
+        <!-- Build the existing desktop project unchanged, then select only its shared
+             model/service/DAO classes for the backend runtime. -->
+        <ant antfile="${desktop.build.file}" dir="${basedir}/.." target="jar"
+             inheritAll="false" inheritRefs="false"/>
+        <available file="${desktop.classes.dir}" type="dir" property="desktop.classes.present"/>
+        <available file="${mysql.connector.jar}" property="mysql.connector.present"/>
+        <fail unless="desktop.classes.present" message="Build the desktop application classes before preparing the backend core."/>
+        <fail unless="mysql.connector.present" message="The existing MySQL Connector/J JAR is required by shared DAOs."/>
+        <jar destfile="${core.jar}">
+            <fileset dir="${desktop.classes.dir}">
+                <include name="library/management/system/dao/**"/>
+                <include name="library/management/system/db/**"/>
+                <include name="library/management/system/exception/**"/>
+                <include name="library/management/system/item/**"/>
+                <include name="library/management/system/member/**"/>
+                <include name="library/management/system/model/**"/>
+                <include name="library/management/system/service/**"/>
+                <include name="library/management/system/util/**"/>
+                <exclude name="library/management/system/service/OverdueMonitor*.class"/>
+                <exclude name="library/management/system/util/MessageUtil*.class"/>
+                <exclude name="db.properties"/>
+            </fileset>
+        </jar>
+    </target>
+
+    <target name="compile" depends="init,prepare-core">
+        <mkdir dir="${build.classes.dir}"/>
+        <javac srcdir="${src.dir}" destdir="${build.classes.dir}"
+               release="17" encoding="UTF-8" includeantruntime="false">
+            <classpath refid="compile.classpath"/>
+        </javac>
+    </target>
+
+    <target name="war" depends="compile">
+        <mkdir dir="${dist.dir}"/>
+        <war destfile="${war.file}" webxml="${web.dir}/WEB-INF/web.xml">
+            <fileset dir="${web.dir}" excludes="WEB-INF/web.xml,**/db.properties"/>
+            <classes dir="${build.classes.dir}"/>
+            <!-- The Servlet API is container-provided; Gson is packaged for JSON. -->
+            <lib file="${gson.jar}"/>
+            <lib file="${core.jar}"/>
+            <lib file="${mysql.connector.jar}"/>
+        </war>
+    </target>
+
+    <property name="test.src.dir" location="test"/>
+    <property name="test.classes.dir" location="${build.dir}/test-classes"/>
+
+    <target name="compile-test" depends="compile">
+        <mkdir dir="${test.classes.dir}"/>
+        <javac srcdir="${test.src.dir}" destdir="${test.classes.dir}"
+               release="17" encoding="UTF-8" includeantruntime="false">
+            <classpath>
+                <path refid="compile.classpath"/>
+                <pathelement location="${build.classes.dir}"/>
+            </classpath>
+        </javac>
+    </target>
+
+    <target name="test-unit" depends="compile-test">
+        <java classname="library.management.backend.servlet.SecurityTests"
+              fork="true" failonerror="true">
+            <classpath>
+                <path refid="compile.classpath"/>
+                <pathelement location="${build.classes.dir}"/>
+                <pathelement location="${test.classes.dir}"/>
+            </classpath>
+        </java>
+        <java classname="library.management.backend.servlet.BusinessApiTests"
+              fork="true" failonerror="true">
+            <classpath>
+                <path refid="compile.classpath"/>
+                <pathelement location="${build.classes.dir}"/>
+                <pathelement location="${test.classes.dir}"/>
+            </classpath>
+        </java>
+    </target>
+</project>

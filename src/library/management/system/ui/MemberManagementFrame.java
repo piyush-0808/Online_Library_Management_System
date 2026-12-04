@@ -17,11 +17,13 @@ import javax.swing.SwingWorker;
 import javax.swing.table.DefaultTableModel;
 
 import library.management.system.exception.DatabaseException;
+import library.management.system.exception.InvalidInputException;
 import library.management.system.member.Member;
 import library.management.system.model.MemberStatus;
 import library.management.system.model.Role;
 import library.management.system.model.User;
 import library.management.system.service.MemberService;
+import library.management.system.service.AuthorizationService;
 import library.management.system.util.MessageUtil;
 
 public final class MemberManagementFrame extends BaseFrame {
@@ -44,14 +46,9 @@ public final class MemberManagementFrame extends BaseFrame {
                 760
         );
 
-        if (loggedInLibrarian == null
-                || loggedInLibrarian.getUserId() <= 0
-                || loggedInLibrarian.getRole() != Role.LIBRARIAN) {
-            throw new IllegalArgumentException(
-                    "A logged-in librarian is required.");
-        }
-        this.loggedInLibrarian = loggedInLibrarian;
-        memberService = new MemberService();
+        this.loggedInLibrarian =
+                library.management.system.service.BackendHttpClient.getDefault().requireLocalUser(loggedInLibrarian, library.management.system.model.Role.LIBRARIAN);
+        memberService = new library.management.system.service.BackendServices.Members();
 
         initializeUI();
         loadMembers();
@@ -555,7 +552,7 @@ private Member getSelectedMember() {
                 .findById(memberId)
                 .orElse(null);
 
-    } catch (DatabaseException e) {
+    } catch (DatabaseException | InvalidInputException e) {
 
         MessageUtil.showError(
                 this,

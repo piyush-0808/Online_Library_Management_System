@@ -26,10 +26,14 @@ public class ReservationService {
     private final BookService bookService;
 
     public ReservationService() {
-        this.reservationDAO = new ReservationDAO();
-        this.issueDAO = new IssueDAO();
-        this.memberService = new MemberService();
-        this.bookService = new BookService();
+        this(false);
+    }
+
+    protected ReservationService(boolean remoteAdapter) {
+        this.reservationDAO = remoteAdapter ? null : new ReservationDAO();
+        this.issueDAO = remoteAdapter ? null : new IssueDAO();
+        this.memberService = remoteAdapter ? null : new MemberService();
+        this.bookService = remoteAdapter ? null : new BookService();
     }
 
     /**
@@ -50,6 +54,7 @@ public class ReservationService {
 
         validateMemberId(memberId);
         validateBookId(bookId);
+        AuthorizationService.requireMemberScope(memberId);
 
         /*
          * Load member through MemberService.
@@ -104,6 +109,15 @@ public class ReservationService {
             );
         }
 
+        reservationDAO.refreshBookReservationState(bookId);
+        if (reservationDAO.hasReadyReservation(memberId.trim(), bookId)) {
+            throw new InvalidInputException(
+                    "A copy is already being held for you. Please ask the librarian to issue it.");
+        }
+
+        book = bookService.findById((int) bookId)
+                .orElseThrow(() -> new InvalidInputException("Book not found."));
+
         /*
          * If a copy is already available, reservation
          * should not be created.
@@ -134,6 +148,8 @@ public class ReservationService {
             long reservationId,
             String memberId)
             throws LibraryException {
+
+        AuthorizationService.requireMemberScope(memberId);
 
         validateReservationId(
                 reservationId
@@ -190,6 +206,8 @@ public class ReservationService {
             long reservationId)
             throws LibraryException {
 
+        AuthorizationService.requireLibrarianSession();
+
         validateReservationId(
                 reservationId
         );
@@ -229,7 +247,9 @@ public class ReservationService {
      * Returns all reservations.
      */
     public List<Reservation> findAll()
-            throws DatabaseException {
+            throws DatabaseException, InvalidInputException {
+
+        AuthorizationService.requireLibrarianSession();
 
         return reservationDAO.findAll();
     }
@@ -245,10 +265,11 @@ public class ReservationService {
         validateReservationId(
                 reservationId
         );
-
-        return reservationDAO.findById(
-                reservationId
-        );
+        Optional<Reservation> found = reservationDAO.findById(reservationId);
+        if (found.isPresent()) {
+            AuthorizationService.requireMemberScope(found.get().getMemberId());
+        }
+        return found;
     }
 
     /**
@@ -260,6 +281,7 @@ public class ReservationService {
                    InvalidInputException {
 
         validateMemberId(memberId);
+        AuthorizationService.requireMemberScope(memberId);
 
         return reservationDAO.findByMemberId(
                 memberId
@@ -275,14 +297,22 @@ public class ReservationService {
             throws DatabaseException,
                    InvalidInputException {
 
+        AuthorizationService.requireLibrarianSession();
         validateBookId(bookId);
 
+        return orderWaitingReservations(
+                reservationDAO.findWaitingByBookId(bookId));
+    }
+
+    /** Orders waiting rows by reservation date and ID (FIFO, stable on ties). */
+    static List<Reservation> orderWaitingReservations(
+            List<Reservation> reservations) {
         Queue<Reservation> queue = new PriorityQueue<>(
                 Comparator.comparing(
                                 Reservation::getReservationDate,
                                 Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparingLong(Reservation::getReservationId));
-        queue.addAll(reservationDAO.findWaitingByBookId(bookId));
+        queue.addAll(reservations);
         List<Reservation> ordered = new ArrayList<>(queue.size());
         while (!queue.isEmpty()) {
             ordered.add(queue.remove());
@@ -298,6 +328,7 @@ public class ReservationService {
             throws DatabaseException,
                    InvalidInputException {
 
+        AuthorizationService.requireLibrarianSession();
         validateBookId(bookId);
 
         return reservationDAO.findFirstWaiting(
@@ -314,6 +345,8 @@ public class ReservationService {
             throws DatabaseException,
                    InvalidInputException {
 
+        AuthorizationService.requireLibrarianSession();
+
         validateBookId(bookId);
 
         return reservationDAO.fulfillNextAtomically(bookId);
@@ -323,6 +356,7 @@ public class ReservationService {
             throws DatabaseException, InvalidInputException {
         validateMemberId(memberId);
         validateBookId(bookId);
+        AuthorizationService.requireMemberScope(memberId);
         return reservationDAO.hasReadyReservation(memberId.trim(), bookId);
     }
 
@@ -338,6 +372,7 @@ public class ReservationService {
 
         validateMemberId(memberId);
         validateBookId(bookId);
+        AuthorizationService.requireMemberScope(memberId);
 
         return reservationDAO.hasWaitingReservation(
                 memberId,

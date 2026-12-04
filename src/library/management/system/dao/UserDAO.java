@@ -37,6 +37,7 @@ public class UserDAO implements GenericDAO<User, Long> {
 
         String sql = """
                 SELECT user_id, username, password_hash, password_salt,
+                       password_scheme, password_iterations,
                        role, status, full_name, email, phone
                 FROM users
                 WHERE user_id = ?
@@ -70,6 +71,7 @@ public class UserDAO implements GenericDAO<User, Long> {
 
         String sql = """
                 SELECT user_id, username, password_hash, password_salt,
+                       password_scheme, password_iterations,
                        role, status, full_name, email, phone
                 FROM users
                 ORDER BY username
@@ -103,9 +105,9 @@ public class UserDAO implements GenericDAO<User, Long> {
 
         String sql = """
                 INSERT INTO users
-                    (username, password_hash, password_salt, role, status,
-                     full_name, email, phone)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (username, password_hash, password_salt, password_scheme,
+                     password_iterations, role, status, full_name, email, phone)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
 
         try (Connection connection = dbConnection.getConnection();
@@ -116,11 +118,13 @@ public class UserDAO implements GenericDAO<User, Long> {
             statement.setString(1, user.getUsername());
             statement.setString(2, user.getPasswordHash());
             statement.setString(3, user.getSalt());
-            statement.setString(4, user.getRole().name());
-            statement.setString(5, user.getStatus().name());
-            statement.setString(6, user.getFullName());
-            statement.setString(7, user.getEmail());
-            statement.setString(8, user.getPhone());
+            statement.setString(4, user.getPasswordScheme());
+            statement.setInt(5, user.getPasswordIterations());
+            statement.setString(6, user.getRole().name());
+            statement.setString(7, user.getStatus().name());
+            statement.setString(8, user.getFullName());
+            statement.setString(9, user.getEmail());
+            statement.setString(10, user.getPhone());
 
             statement.executeUpdate();
 
@@ -150,6 +154,8 @@ public class UserDAO implements GenericDAO<User, Long> {
                 SET username = ?,
                     password_hash = ?,
                     password_salt = ?,
+                    password_scheme = ?,
+                    password_iterations = ?,
                     role = ?,
                     status = ?,
                     full_name = ?,
@@ -164,12 +170,14 @@ public class UserDAO implements GenericDAO<User, Long> {
             statement.setString(1, user.getUsername());
             statement.setString(2, user.getPasswordHash());
             statement.setString(3, user.getSalt());
-            statement.setString(4, user.getRole().name());
-            statement.setString(5, user.getStatus().name());
-            statement.setString(6, user.getFullName());
-            statement.setString(7, user.getEmail());
-            statement.setString(8, user.getPhone());
-            statement.setLong(9, user.getUserId());
+            statement.setString(4, user.getPasswordScheme());
+            statement.setInt(5, user.getPasswordIterations());
+            statement.setString(6, user.getRole().name());
+            statement.setString(7, user.getStatus().name());
+            statement.setString(8, user.getFullName());
+            statement.setString(9, user.getEmail());
+            statement.setString(10, user.getPhone());
+            statement.setLong(11, user.getUserId());
 
             return statement.executeUpdate() > 0;
 
@@ -212,6 +220,7 @@ public class UserDAO implements GenericDAO<User, Long> {
 
         String sql = """
                 SELECT user_id, username, password_hash, password_salt,
+                       password_scheme, password_iterations,
                        role, status, full_name, email, phone
                 FROM users
                 WHERE username = ?
@@ -293,6 +302,40 @@ public class UserDAO implements GenericDAO<User, Long> {
         }
     }
 
+    /** Replaces a legacy hash only if it is still the value authenticated by the caller. */
+    public boolean upgradePasswordHash(
+            long userId,
+            String oldHash,
+            String oldSalt,
+            String oldScheme,
+            int oldIterations,
+            User upgradedUser)
+            throws DatabaseException {
+
+        String sql = """
+                UPDATE users
+                SET password_hash = ?, password_salt = ?,
+                    password_scheme = ?, password_iterations = ?
+                WHERE user_id = ? AND password_hash = ? AND password_salt = ?
+                  AND password_scheme = ? AND password_iterations = ?
+                """;
+        try (Connection connection = dbConnection.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, upgradedUser.getPasswordHash());
+            statement.setString(2, upgradedUser.getSalt());
+            statement.setString(3, upgradedUser.getPasswordScheme());
+            statement.setInt(4, upgradedUser.getPasswordIterations());
+            statement.setLong(5, userId);
+            statement.setString(6, oldHash);
+            statement.setString(7, oldSalt);
+            statement.setString(8, oldScheme);
+            statement.setInt(9, oldIterations);
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new DatabaseException("Unable to upgrade password hash.", e);
+        }
+    }
+
     /**
      * Converts one database row into a User object.
      */
@@ -303,6 +346,8 @@ public class UserDAO implements GenericDAO<User, Long> {
         String username = resultSet.getString("username");
         String passwordHash = resultSet.getString("password_hash");
         String salt = resultSet.getString("password_salt");
+        String passwordScheme = resultSet.getString("password_scheme");
+        int passwordIterations = resultSet.getInt("password_iterations");
 
         Role role = Role.valueOf(
                 resultSet.getString("role").toUpperCase());
@@ -315,6 +360,8 @@ public class UserDAO implements GenericDAO<User, Long> {
                 username,
                 passwordHash,
                 salt,
+                passwordScheme,
+                passwordIterations,
                 role,
                 status,
                 resultSet.getString("full_name"),

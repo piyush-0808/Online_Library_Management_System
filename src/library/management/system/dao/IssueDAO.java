@@ -23,10 +23,12 @@ import library.management.system.exception.FinePendingException;
 import library.management.system.exception.MemberBlockedException;
 import library.management.system.model.Issue;
 import library.management.system.model.IssueStatus;
+import library.management.system.model.Reservation;
 
 public class IssueDAO implements GenericDAO<Issue, Long> {
 
     private final DBConnection dbConnection;
+    private final ReservationDAO reservationDAO = new ReservationDAO();
 
     public IssueDAO() {
         this.dbConnection = DBConnection.getInstance();
@@ -69,7 +71,7 @@ public class IssueDAO implements GenericDAO<Issue, Long> {
                         WHERE member_id = ? AND status IN ('ISSUED', 'OVERDUE')
                         """;
                 String finesSql = """
-                        SELECT COALESCE(SUM(amount), 0) FROM fines
+                        SELECT COALESCE(SUM(GREATEST(amount - paid_amount, 0)), 0) FROM fines
                         WHERE member_id = ? AND status = 'UNPAID'
                         """;
                 try (PreparedStatement statement = connection.prepareStatement(memberLockSql)) {
@@ -263,8 +265,10 @@ public class IssueDAO implements GenericDAO<Issue, Long> {
                                 "Book inventory could not be updated.");
                     }
                 }
-                String reservedForMember = holdNextWaitingReservation(
+                Reservation reservedFor = reservationDAO.promoteNextEligibleWaitingReservation(
                         connection, issue.getBookId());
+                String reservedForMember = reservedFor == null
+                        ? null : reservedFor.getMemberId();
                 if (daysLate > 0 && fineAmount > 0) {
                     try (PreparedStatement statement = connection.prepareStatement("""
                             INSERT INTO fines (issue_id, member_id, days_late, amount, status)
@@ -294,52 +298,6 @@ public class IssueDAO implements GenericDAO<Issue, Long> {
         }
     }
 
-    /** Moves one just-returned general copy into the oldest waiter's hold. */
-    private String holdNextWaitingReservation(
-            Connection connection,
-            long bookId)
-            throws SQLException {
-        String memberId = null;
-        long reservationId = 0;
-        try (PreparedStatement statement = connection.prepareStatement("""
-                SELECT reservation_id, member_id
-                FROM reservations
-                WHERE book_id = ? AND status = 'WAITING'
-                ORDER BY reservation_date, reservation_id
-                LIMIT 1 FOR UPDATE
-                """)) {
-            statement.setLong(1, bookId);
-            try (ResultSet result = statement.executeQuery()) {
-                if (result.next()) {
-                    reservationId = result.getLong("reservation_id");
-                    memberId = result.getString("member_id");
-                }
-            }
-        }
-        if (memberId == null) {
-            return null;
-        }
-        try (PreparedStatement statement = connection.prepareStatement("""
-                UPDATE reservations SET status = 'READY'
-                WHERE reservation_id = ? AND status = 'WAITING'
-                """)) {
-            statement.setLong(1, reservationId);
-            if (statement.executeUpdate() != 1) {
-                throw new SQLException("Could not hold the returned copy for the next member.");
-            }
-        }
-        try (PreparedStatement statement = connection.prepareStatement("""
-                UPDATE books SET available_copies = available_copies - 1
-                WHERE book_id = ? AND available_copies > 0
-                """)) {
-            statement.setLong(1, bookId);
-            if (statement.executeUpdate() != 1) {
-                throw new SQLException("Could not remove the held copy from general availability.");
-            }
-        }
-        return memberId;
-    }
-
     public int refreshOverdueStatuses() throws DatabaseException {
         String sql = "UPDATE issues SET status = 'OVERDUE' "
                 + "WHERE status = 'ISSUED' AND due_date < CURDATE()";
@@ -349,6 +307,22 @@ public class IssueDAO implements GenericDAO<Issue, Long> {
         } catch (SQLException ex) {
             throw new DatabaseException(
                     "Could not refresh overdue issue statuses.", ex);
+        }
+    }
+
+    /** Refreshes overdue state only for one member's issue rows. */
+    public int refreshOverdueStatusesByMemberId(String memberId)
+            throws DatabaseException {
+        String sql = "UPDATE issues SET status = 'OVERDUE' "
+                + "WHERE member_id = ? AND status = 'ISSUED' "
+                + "AND due_date < CURDATE()";
+        try (Connection connection = dbConnection.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, memberId);
+            return statement.executeUpdate();
+        } catch (SQLException ex) {
+            throw new DatabaseException(
+                    "Could not refresh overdue issues for member.", ex);
         }
     }
 

@@ -16,3 +16,16 @@ desktop.ini
 src/db.properties
 
 /Library-Management-System-Submission.zip
+
+# Local JDK and Tomcat runtime
+.local-runtime/
+
+# Backend generated files
+backend/build/
+backend/dist/
+
+# Generated archives
+*.zip
+
+# Local database configuration
+src/db.properties

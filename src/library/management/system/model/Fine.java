@@ -9,6 +9,7 @@ public class Fine {
     private String memberId;
     private int daysLate;
     private double amount;
+    private double paidAmount;
     private String status;
     private LocalDate paidAt;
     private Long paidBy;
@@ -26,11 +27,27 @@ public class Fine {
             LocalDate paidAt,
             Long paidBy) {
 
+        this(fineId, issueId, memberId, daysLate, amount, 0.0,
+                status, paidAt, paidBy);
+    }
+
+    public Fine(
+            long fineId,
+            long issueId,
+            String memberId,
+            int daysLate,
+            double amount,
+            double paidAmount,
+            String status,
+            LocalDate paidAt,
+            Long paidBy) {
+
         this.fineId = fineId;
         this.issueId = issueId;
         this.memberId = memberId;
         this.daysLate = daysLate;
         this.amount = amount;
+        this.paidAmount = paidAmount;
         this.status = status;
         this.paidAt = paidAt;
         this.paidBy = paidBy;
@@ -76,6 +93,14 @@ public class Fine {
         this.amount = amount;
     }
 
+    public double getPaidAmount() { return isPaid() ? amount : paidAmount; }
+
+    public void setPaidAmount(double paidAmount) { this.paidAmount = paidAmount; }
+
+    public double getOutstandingAmount() {
+        return isPaid() ? 0.0 : Math.max(0.0, amount - paidAmount);
+    }
+
     public String getStatus() {
         return status;
     }
@@ -106,6 +131,10 @@ public class Fine {
 
     public boolean isUnpaid() {
         return "UNPAID".equalsIgnoreCase(status);
+    }
+
+    public boolean isPartiallyPaid() {
+        return isUnpaid() && paidAmount > 0.0 && getOutstandingAmount() > 0.0;
     }
 
     @Override

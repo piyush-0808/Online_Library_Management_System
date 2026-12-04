@@ -1,6 +1,7 @@
 package library.management.system.service;
 
 import java.util.Optional;
+import java.util.Arrays;
 
 import library.management.system.dao.MemberDAO;
 import library.management.system.dao.UserDAO;
@@ -19,8 +20,12 @@ public class AuthenticationService {
     private final MemberDAO memberDAO;
 
     public AuthenticationService() {
-        this.userDAO = new UserDAO();
-        this.memberDAO = new MemberDAO();
+        this(false);
+    }
+
+    protected AuthenticationService(boolean remoteAdapter) {
+        this.userDAO = remoteAdapter ? null : new UserDAO();
+        this.memberDAO = remoteAdapter ? null : new MemberDAO();
     }
 
     /**
@@ -34,6 +39,36 @@ public class AuthenticationService {
             String username,
             String password)
             throws AuthenticationException, DatabaseException {
+        if (password == null) {
+            throw new AuthenticationException("Password cannot be empty.");
+        }
+        char[] chars = password.toCharArray();
+        try {
+            return authenticate(username, chars);
+        } finally {
+            Arrays.fill(chars, '\0');
+        }
+    }
+
+    public User authenticate(
+            String username,
+            char[] password)
+            throws AuthenticationException, DatabaseException {
+
+        User sessionUser = verifyCredentials(username, password);
+        AuthenticatedSession.establish(sessionUser);
+        return sessionUser;
+    }
+
+    /**
+     * Verifies credentials and account status without changing the desktop's
+     * process-wide session. Servlet callers must establish identity in their
+     * own HttpSession instead.
+     */
+    public User verifyCredentials(
+            String username,
+            char[] password)
+            throws AuthenticationException, DatabaseException {
 
         if (username == null || username.isBlank()) {
             throw new AuthenticationException(
@@ -41,7 +76,7 @@ public class AuthenticationService {
             );
         }
 
-        if (password == null || password.isEmpty()) {
+        if (password == null || password.length == 0) {
             throw new AuthenticationException(
                     "Password cannot be empty."
             );
@@ -56,12 +91,57 @@ public class AuthenticationService {
 
         User user = userOptional.get();
         if (!PasswordUtil.verifyPassword(
-                password, user.getSalt(), user.getPasswordHash())) {
+                password,
+                user.getSalt(),
+                user.getPasswordHash(),
+                user.getPasswordScheme(),
+                user.getPasswordIterations())) {
             throw new AuthenticationException(
                     "Invalid username or password.");
         }
         validateAccountStatus(user);
-        return user;
+
+        if (PasswordUtil.needsUpgrade(
+                user.getPasswordScheme(), user.getPasswordIterations())) {
+            String oldHash = user.getPasswordHash();
+            String oldSalt = user.getSalt();
+            String oldScheme = user.getPasswordScheme();
+            int oldIterations = user.getPasswordIterations();
+            PasswordUtil.PasswordHash upgraded = PasswordUtil.hashPassword(password);
+
+            boolean updated = userDAO.upgradePasswordHash(
+                    user.getUserId(), oldHash, oldSalt,
+                    oldScheme, oldIterations,
+                    new User(
+                            user.getUserId(), user.getUsername(),
+                            upgraded.hash(), upgraded.salt(),
+                            upgraded.scheme(), upgraded.iterations(),
+                            user.getRole(), user.getStatus(),
+                            user.getFullName(), user.getEmail(), user.getPhone()));
+            if (updated) {
+                user.setPasswordHash(upgraded.hash());
+                user.setSalt(upgraded.salt());
+                user.setPasswordScheme(upgraded.scheme());
+                user.setPasswordIterations(upgraded.iterations());
+            } else {
+                // Another login or password change won the compare-and-swap.
+                user = userDAO.findByUsername(username.trim())
+                        .orElseThrow(() -> new AuthenticationException(
+                                "Invalid username or password."));
+                if (!PasswordUtil.verifyPassword(
+                        password, user.getSalt(), user.getPasswordHash(),
+                        user.getPasswordScheme(), user.getPasswordIterations())) {
+                    throw new AuthenticationException(
+                            "Invalid username or password.");
+                }
+                validateAccountStatus(user);
+            }
+        }
+        User sessionUser = new User(
+                user.getUserId(), user.getUsername(), null, null,
+                null, 0, user.getRole(), user.getStatus(), user.getFullName(),
+                user.getEmail(), user.getPhone());
+        return sessionUser;
     }
 
     /**

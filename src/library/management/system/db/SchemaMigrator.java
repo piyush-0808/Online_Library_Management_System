@@ -13,6 +13,30 @@ public final class SchemaMigrator {
 
     public static void main(String[] args) throws SQLException {
         try (Connection connection = DBConnection.getInstance().getConnection()) {
+            DatabaseMetaData metadata = connection.getMetaData();
+            String catalog = connection.getCatalog();
+            if (!hasColumn(metadata, catalog, "users", "password_scheme")) {
+                try (Statement statement = connection.createStatement()) {
+                    statement.executeUpdate("ALTER TABLE users ADD COLUMN "
+                            + "password_scheme VARCHAR(32) NOT NULL "
+                            + "DEFAULT 'LEGACY_SHA256_SALT_PREFIX'");
+                }
+                System.out.println("Applied migration: users.password_scheme");
+            }
+            if (!hasColumn(metadata, catalog, "users", "password_iterations")) {
+                try (Statement statement = connection.createStatement()) {
+                    statement.executeUpdate("ALTER TABLE users ADD COLUMN "
+                            + "password_iterations INT NOT NULL DEFAULT 0");
+                }
+                System.out.println("Applied migration: users.password_iterations");
+            }
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate("ALTER TABLE users ALTER COLUMN "
+                        + "password_scheme SET DEFAULT 'PBKDF2WithHmacSHA256'");
+                statement.executeUpdate("ALTER TABLE users ALTER COLUMN "
+                        + "password_iterations SET DEFAULT 600000");
+            }
+
             if (!hasColumn(connection.getMetaData(), connection.getCatalog(),
                     "books", "is_reference")) {
                 try (Statement statement = connection.createStatement()) {

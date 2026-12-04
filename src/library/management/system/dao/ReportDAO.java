@@ -32,13 +32,15 @@ public class ReportDAO {
                 """;
         String issuesSql = """
                 SELECT COALESCE(SUM(status IN ('ISSUED', 'OVERDUE')), 0) active_issues,
-                       COALESCE(SUM(status = 'OVERDUE'), 0) overdue_issues,
+                       COALESCE(SUM(status IN ('ISSUED', 'OVERDUE')
+                                   AND due_date < CURDATE()), 0) overdue_issues,
                        COALESCE(SUM(status = 'RETURNED'), 0) returned_issues
                 FROM issues
                 """;
         String finesSql = """
-                SELECT COALESCE(SUM(IF(status = 'UNPAID', amount, 0)), 0) unpaid_fines,
-                       COALESCE(SUM(IF(status = 'PAID', amount, 0)), 0) paid_fines,
+                SELECT COALESCE(SUM(IF(status = 'UNPAID',
+                                       GREATEST(amount - paid_amount, 0), 0)), 0) unpaid_fines,
+                       COALESCE(SUM(IF(status = 'PAID', amount, paid_amount)), 0) paid_fines,
                        COALESCE(SUM(status = 'UNPAID'), 0) unpaid_fine_count
                 FROM fines
                 """;
@@ -103,13 +105,16 @@ public class ReportDAO {
             throws DatabaseException {
         String sql = """
                 SELECT i.issue_id, i.member_id, u.full_name, b.book_id,
-                       b.title, i.issue_date, i.due_date, i.status
+                       b.title, i.issue_date, i.due_date,
+                       CASE WHEN i.due_date < CURDATE() THEN 'OVERDUE'
+                            ELSE 'ISSUED' END status
                 FROM issues i
                 JOIN members m ON m.member_id = i.member_id
                 JOIN users u ON u.user_id = m.user_id
                 JOIN books b ON b.book_id = i.book_id
                 WHERE i.status IN ('ISSUED', 'OVERDUE')
-                  AND i.status = ?
+                  AND ((? = 'OVERDUE' AND i.due_date < CURDATE())
+                       OR (? = 'ISSUED' AND i.due_date >= CURDATE()))
                   AND (? = '' OR CAST(i.issue_id AS CHAR) LIKE ?
                        OR i.member_id LIKE ? OR u.full_name LIKE ?
                        OR CAST(b.book_id AS CHAR) LIKE ? OR b.title LIKE ?)
@@ -121,8 +126,9 @@ public class ReportDAO {
         try (Connection connection = dbConnection.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, status);
-            statement.setString(2, term);
-            for (int parameter = 3; parameter <= 7; parameter++) {
+            statement.setString(2, status);
+            statement.setString(3, term);
+            for (int parameter = 4; parameter <= 8; parameter++) {
                 statement.setString(parameter, pattern);
             }
             try (ResultSet result = statement.executeQuery()) {
@@ -149,7 +155,10 @@ public class ReportDAO {
             throws DatabaseException {
         String sql = """
                 SELECT f.fine_id, f.issue_id, f.member_id, u.full_name,
-                       b.title, f.days_late, f.amount, f.status, f.created_at, f.paid_at
+                       b.title, f.days_late, f.amount,
+                       IF(f.status = 'PAID', f.amount, f.paid_amount) paid_amount,
+                       GREATEST(f.amount - f.paid_amount, 0) outstanding_amount,
+                       f.status, f.created_at, f.paid_at
                 FROM fines f
                 JOIN members m ON m.member_id = f.member_id
                 JOIN users u ON u.user_id = m.user_id
@@ -184,6 +193,8 @@ public class ReportDAO {
                             result.getString("title"),
                             result.getInt("days_late"),
                             result.getBigDecimal("amount"),
+                            result.getBigDecimal("paid_amount"),
+                            result.getBigDecimal("outstanding_amount"),
                             result.getString("status"),
                             created == null ? null : created.toLocalDateTime(),
                             paid == null ? null : paid.toLocalDateTime()));
@@ -203,6 +214,7 @@ public class ReportDAO {
     public record FineCollectionRow(
             long fineId, long issueId, String memberId, String memberName,
             String bookTitle, int daysLate, java.math.BigDecimal amount,
+            java.math.BigDecimal paidAmount, java.math.BigDecimal outstandingAmount,
             String status, java.time.LocalDateTime createdAt,
             java.time.LocalDateTime paidAt) { }
 
@@ -219,11 +231,11 @@ public class ReportDAO {
     }
 
     public int getOverdueIssues() throws DatabaseException {
-        return queryInt("SELECT COUNT(*) FROM issues WHERE status = 'OVERDUE'");
+        return queryInt("SELECT COUNT(*) FROM issues WHERE status IN ('ISSUED', 'OVERDUE') AND due_date < CURDATE()");
     }
 
     public double getTotalUnpaidFines() throws DatabaseException {
-        return queryDouble("SELECT COALESCE(SUM(amount), 0) FROM fines WHERE status = 'UNPAID'");
+        return queryDouble("SELECT COALESCE(SUM(GREATEST(amount - paid_amount, 0)), 0) FROM fines WHERE status = 'UNPAID'");
     }
 
     private int queryInt(String sql) throws DatabaseException {

@@ -25,6 +25,8 @@ public class MemberDAO implements GenericDAO<Member, String> {
             String username,
             String passwordHash,
             String passwordSalt,
+            String passwordScheme,
+            int passwordIterations,
             String fullName,
             String email,
             String phone,
@@ -33,9 +35,9 @@ public class MemberDAO implements GenericDAO<Member, String> {
             throws DatabaseException {
         String userSql = """
                 INSERT INTO users
-                    (username, password_hash, password_salt, role, status,
-                     full_name, email, phone)
-                VALUES (?, ?, ?, 'MEMBER', 'PENDING', ?, ?, ?)
+                    (username, password_hash, password_salt, password_scheme,
+                     password_iterations, role, status, full_name, email, phone)
+                VALUES (?, ?, ?, ?, ?, 'MEMBER', 'PENDING', ?, ?, ?)
                 """;
         String memberSql = """
                 INSERT INTO members
@@ -52,9 +54,11 @@ public class MemberDAO implements GenericDAO<Member, String> {
                     statement.setString(1, username);
                     statement.setString(2, passwordHash);
                     statement.setString(3, passwordSalt);
-                    statement.setString(4, fullName);
-                    statement.setString(5, email);
-                    statement.setString(6, phone);
+                    statement.setString(4, passwordScheme);
+                    statement.setInt(5, passwordIterations);
+                    statement.setString(6, fullName);
+                    statement.setString(7, email);
+                    statement.setString(8, phone);
                     statement.executeUpdate();
                     try (ResultSet keys = statement.getGeneratedKeys()) {
                         if (!keys.next()) {

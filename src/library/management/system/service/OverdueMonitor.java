@@ -5,7 +5,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.SwingUtilities;
-import library.management.system.exception.DatabaseException;
+import library.management.system.exception.LibraryException;
 
 /** One dashboard-owned daemon scheduler for overdue status/fine refreshes. */
 public final class OverdueMonitor implements AutoCloseable {
@@ -16,23 +16,34 @@ public final class OverdueMonitor implements AutoCloseable {
                 return thread;
             });
     private final AtomicBoolean closed = new AtomicBoolean();
-    private final IssueService issueService = new IssueService();
-    private final FineService fineService = new FineService();
+    private final IssueService issueService;
+    private final FineService fineService;
+    private final boolean remoteBackend;
 
     public OverdueMonitor(Runnable dashboardRefresh) {
+        this(dashboardRefresh, false);
+    }
+
+    /** In remote mode the backend owns overdue maintenance; this client only reloads its view. */
+    public OverdueMonitor(Runnable dashboardRefresh, boolean remoteBackend) {
+        this.remoteBackend = remoteBackend;
+        this.issueService = remoteBackend ? null : new IssueService();
+        this.fineService = remoteBackend ? null : new FineService();
         scheduler.scheduleAtFixedRate(() -> {
             if (closed.get()) {
                 return;
             }
             try {
-                issueService.refreshOverdueStatuses();
-                fineService.refreshOverdueFinesInParallel();
+                if (!remoteBackend) {
+                    issueService.refreshOverdueStatuses();
+                    fineService.refreshOverdueFinesInParallel();
+                }
                 SwingUtilities.invokeLater(() -> {
                     if (!closed.get()) {
                         dashboardRefresh.run();
                     }
                 });
-            } catch (DatabaseException | RuntimeException exception) {
+            } catch (LibraryException | RuntimeException exception) {
                 System.err.println("Overdue refresh failed: "
                         + exception.getMessage());
                 exception.printStackTrace(System.err);

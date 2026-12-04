@@ -16,13 +16,15 @@ import javax.swing.SwingWorker;
 import javax.swing.table.DefaultTableModel;
 
 import library.management.system.service.ReportService;
+import library.management.system.service.AuthorizationService;
+import library.management.system.model.User;
 import library.management.system.util.MessageUtil;
 
 /** Librarian summary and searchable/printable report tables. */
 public final class ReportFrame extends BaseFrame {
     private static final long serialVersionUID = 1L;
 
-    private final transient ReportService reportService = new ReportService();
+    private final transient ReportService reportService = new library.management.system.service.BackendServices.Reports();
     private JLabel booksLabel;
     private JLabel membersLabel;
     private JLabel issuesLabel;
@@ -33,8 +35,9 @@ public final class ReportFrame extends BaseFrame {
     private JComboBox<String> statusCombo;
     private JTextField searchField;
 
-    public ReportFrame() {
+    public ReportFrame(User authenticatedUser) {
         super("Library Management System - Reports", 1100, 700);
+        library.management.system.service.BackendHttpClient.getDefault().requireLocalUser(authenticatedUser, library.management.system.model.Role.LIBRARIAN);
         initializeUI();
         loadReport();
     }

@@ -6,6 +6,7 @@ import java.awt.Font;
 import java.awt.GridLayout;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.concurrent.atomic.AtomicLong;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -16,6 +17,8 @@ import javax.swing.SwingUtilities;
 import library.management.system.model.User;
 import library.management.system.service.ReportService;
 import library.management.system.service.OverdueMonitor;
+import library.management.system.service.AuthorizationService;
+import library.management.system.service.AuthenticatedSession;
 
 public final class LibrarianDashboardFrame extends BaseFrame {
     private static final long serialVersionUID = 1L;
@@ -35,6 +38,7 @@ public final class LibrarianDashboardFrame extends BaseFrame {
 
     private volatile boolean clockRunning;
     private transient Thread clockThread;
+    private final AtomicLong dashboardRefreshSequence = new AtomicLong();
 
     public LibrarianDashboardFrame(User user) {
 
@@ -44,9 +48,9 @@ public final class LibrarianDashboardFrame extends BaseFrame {
                 760
         );
 
-        this.loggedInUser = user;
-        this.reportService = new ReportService();
-        this.overdueMonitor = new OverdueMonitor(this::loadDashboard);
+        this.loggedInUser = library.management.system.service.BackendHttpClient.getDefault().requireLocalUser(user, library.management.system.model.Role.LIBRARIAN);
+        this.reportService = new library.management.system.service.BackendServices.Reports();
+        this.overdueMonitor = new OverdueMonitor(this::loadDashboard, true);
 
         initializeUI();
         startClock();
@@ -304,7 +308,7 @@ public final class LibrarianDashboardFrame extends BaseFrame {
         );
 
         reportsButton.addActionListener(
-                e -> openModule(new ReportFrame())
+                e -> openModule(new ReportFrame(loggedInUser))
         );
 
         logoutButton.addActionListener(
@@ -396,6 +400,7 @@ public final class LibrarianDashboardFrame extends BaseFrame {
     }
 
     private void loadDashboard() {
+        long request = dashboardRefreshSequence.incrementAndGet();
 
         new Thread(
                 () -> {
@@ -407,9 +412,11 @@ public final class LibrarianDashboardFrame extends BaseFrame {
                                         .getDashboardReport();
 
                         SwingUtilities.invokeLater(
-                                () -> updateDashboard(
-                                        report
-                                )
+                                () -> {
+                                    if (request == dashboardRefreshSequence.get()) {
+                                        updateDashboard(report);
+                                    }
+                                }
                         );
 
                     } catch (Exception e) {
@@ -518,6 +525,8 @@ public final class LibrarianDashboardFrame extends BaseFrame {
 
     private void logout() {
 
+        library.management.system.service.BackendHttpClient.getDefault().logoutBestEffort();
+
         clockRunning = false;
 
         overdueMonitor.close();
@@ -544,7 +553,9 @@ public final class LibrarianDashboardFrame extends BaseFrame {
     @Override
     public void dispose() {
 
+        library.management.system.service.BackendHttpClient.getDefault().logoutBestEffort();
         clockRunning = false;
+        overdueMonitor.close();
 
         if (clockThread != null) {
             clockThread.interrupt();

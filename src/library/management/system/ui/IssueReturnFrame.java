@@ -20,6 +20,7 @@ import library.management.system.model.Issue;
 import library.management.system.model.Role;
 import library.management.system.model.User;
 import library.management.system.service.IssueService;
+import library.management.system.service.AuthorizationService;
 import library.management.system.util.MessageUtil;
 
 public final class IssueReturnFrame extends BaseFrame {
@@ -44,14 +45,9 @@ public final class IssueReturnFrame extends BaseFrame {
                 760
         );
 
-        if (loggedInLibrarian == null
-                || loggedInLibrarian.getUserId() <= 0
-                || loggedInLibrarian.getRole() != Role.LIBRARIAN) {
-            throw new IllegalArgumentException(
-                    "A logged-in librarian is required.");
-        }
-        this.loggedInLibrarian = loggedInLibrarian;
-        issueService = new IssueService();
+        this.loggedInLibrarian =
+                library.management.system.service.BackendHttpClient.getDefault().requireLocalUser(loggedInLibrarian, library.management.system.model.Role.LIBRARIAN);
+        issueService = new library.management.system.service.BackendServices.Issues();
 
         initializeUI();
         loadActiveIssues();

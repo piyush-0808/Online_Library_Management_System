@@ -15,6 +15,11 @@ import library.management.system.db.DatabaseTransaction;
 import library.management.system.exception.DatabaseException;
 import library.management.system.exception.InvalidInputException;
 import library.management.system.exception.LibraryException;
+import library.management.system.exception.MemberBlockedException;
+import library.management.system.member.Member;
+import library.management.system.member.MemberFactory;
+import library.management.system.model.MemberStatus;
+import library.management.system.model.MemberType;
 import library.management.system.model.Reservation;
 
 public class ReservationDAO
@@ -32,12 +37,19 @@ public class ReservationDAO
         try (Connection connection = dbConnection.getConnection()) {
             connection.setAutoCommit(false);
             try {
-                try (PreparedStatement statement = connection.prepareStatement(
-                        "SELECT member_id FROM members WHERE member_id = ? FOR UPDATE")) {
+                try (PreparedStatement statement = connection.prepareStatement("""
+                        SELECT u.status FROM members m
+                        JOIN users u ON u.user_id = m.user_id
+                        WHERE m.member_id = ? FOR UPDATE
+                        """)) {
                     statement.setString(1, reservation.getMemberId());
                     try (ResultSet result = statement.executeQuery()) {
                         if (!result.next()) {
                             throw new InvalidInputException("Member not found.");
+                        }
+                        if (!"ACTIVE".equalsIgnoreCase(result.getString("status"))) {
+                            throw new MemberBlockedException(
+                                    "Only active members can reserve books.");
                         }
                     }
                 }
@@ -56,6 +68,22 @@ public class ReservationDAO
                 if (availableCopies > 0) {
                     throw new InvalidInputException(
                             "A copy is available; a reservation is not needed.");
+                }
+
+                try (PreparedStatement statement = connection.prepareStatement("""
+                        SELECT 1 FROM issues
+                        WHERE member_id = ? AND book_id = ?
+                          AND status IN ('ISSUED', 'OVERDUE')
+                        LIMIT 1 FOR UPDATE
+                        """)) {
+                    statement.setString(1, reservation.getMemberId());
+                    statement.setLong(2, reservation.getBookId());
+                    try (ResultSet result = statement.executeQuery()) {
+                        if (result.next()) {
+                            throw new InvalidInputException(
+                                    "You already have this book issued.");
+                        }
+                    }
                 }
 
                 try (PreparedStatement statement = connection.prepareStatement("""
@@ -105,63 +133,195 @@ public class ReservationDAO
             throws DatabaseException {
         try (Connection connection = dbConnection.getConnection()) {
             return DatabaseTransaction.execute(connection, transaction -> {
-                int availableCopies;
                 try (PreparedStatement statement = transaction.prepareStatement(
-                        "SELECT available_copies FROM books WHERE book_id = ? FOR UPDATE")) {
+                        "SELECT book_id FROM books WHERE book_id = ? FOR UPDATE")) {
                     statement.setLong(1, bookId);
                     try (ResultSet result = statement.executeQuery()) {
                         if (!result.next()) {
                             throw new SQLException("Book not found.");
                         }
-                        availableCopies = result.getInt("available_copies");
                     }
                 }
-                if (availableCopies <= 0) {
-                    return Optional.empty();
-                }
-                Reservation next = null;
-                String selectSql = """
-                        SELECT reservation_id, member_id, book_id,
-                               reservation_date, status
-                        FROM reservations
-                        WHERE book_id = ? AND status = 'WAITING'
-                        ORDER BY reservation_date, reservation_id
-                        LIMIT 1 FOR UPDATE
-                        """;
-                try (PreparedStatement statement = transaction.prepareStatement(selectSql)) {
-                    statement.setLong(1, bookId);
-                    try (ResultSet result = statement.executeQuery()) {
-                        if (result.next()) {
-                            next = mapResultSet(result);
-                        }
-                    }
-                }
-                if (next == null) {
-                    return Optional.empty();
-                }
-                try (PreparedStatement statement = transaction.prepareStatement("""
-                        UPDATE reservations SET status = 'READY'
-                        WHERE reservation_id = ? AND status = 'WAITING'
-                        """)) {
-                    statement.setLong(1, next.getReservationId());
-                    if (statement.executeUpdate() != 1) {
-                        return Optional.empty();
-                    }
-                }
-                try (PreparedStatement statement = transaction.prepareStatement("""
-                        UPDATE books SET available_copies = available_copies - 1
-                        WHERE book_id = ? AND available_copies > 0
-                        """)) {
-                    statement.setLong(1, bookId);
-                    if (statement.executeUpdate() != 1) {
-                        throw new SQLException("Could not hold an available copy.");
-                    }
-                }
-                next.setStatus("READY");
-                return Optional.of(next);
+                return Optional.ofNullable(
+                        promoteNextEligibleWaitingReservation(transaction, bookId));
             });
         } catch (SQLException ex) {
             throw new DatabaseException("Could not fulfill reservation.", ex);
+        }
+    }
+
+    /** Reconciles stale READY holds and promotes older eligible waiters. */
+    public void refreshBookReservationState(long bookId)
+            throws DatabaseException {
+        try (Connection connection = dbConnection.getConnection()) {
+            DatabaseTransaction.execute(connection, transaction -> {
+                try (PreparedStatement statement = transaction.prepareStatement(
+                        "SELECT book_id FROM books WHERE book_id = ? FOR UPDATE")) {
+                    statement.setLong(1, bookId);
+                    try (ResultSet result = statement.executeQuery()) {
+                        if (!result.next()) {
+                            throw new SQLException("Book not found.");
+                        }
+                    }
+                }
+                promoteNextEligibleWaitingReservation(transaction, bookId);
+                return null;
+            });
+        } catch (SQLException ex) {
+            throw new DatabaseException(
+                    "Could not refresh book reservation state.", ex);
+        }
+    }
+
+    /**
+     * Holds one available copy for the oldest currently eligible waiter.
+     * Caller must already hold the book row lock inside its transaction.
+     */
+    Reservation promoteNextEligibleWaitingReservation(Connection connection, long bookId)
+            throws SQLException {
+        releaseIneligibleReadyReservations(connection, bookId);
+        int availableCopies;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT available_copies FROM books WHERE book_id = ?")) {
+            statement.setLong(1, bookId);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    throw new SQLException("Book not found.");
+                }
+                availableCopies = result.getInt("available_copies");
+            }
+        }
+        if (availableCopies <= 0) {
+            return null;
+        }
+
+        List<Reservation> waiting = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT reservation_id, member_id, book_id, reservation_date, status
+                FROM reservations
+                WHERE book_id = ? AND status = 'WAITING'
+                ORDER BY reservation_date, reservation_id
+                FOR UPDATE
+                """)) {
+            statement.setLong(1, bookId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    waiting.add(mapResultSet(rows));
+                }
+            }
+        }
+
+        for (Reservation candidate : waiting) {
+            if (!isEligibleForReady(connection, candidate)) {
+                continue;
+            }
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    UPDATE reservations SET status = 'READY'
+                    WHERE reservation_id = ? AND status = 'WAITING'
+                    """)) {
+                statement.setLong(1, candidate.getReservationId());
+                if (statement.executeUpdate() != 1) {
+                    continue;
+                }
+            }
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    UPDATE books SET available_copies = available_copies - 1
+                    WHERE book_id = ? AND available_copies > 0
+                    """)) {
+                statement.setLong(1, bookId);
+                if (statement.executeUpdate() != 1) {
+                    throw new SQLException("Could not hold an available copy.");
+                }
+            }
+            candidate.setStatus("READY");
+            return candidate;
+        }
+        return null;
+    }
+
+    /** Releases copies held by members who are no longer eligible to borrow. */
+    private void releaseIneligibleReadyReservations(
+            Connection connection, long bookId) throws SQLException {
+        List<Reservation> ready = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT reservation_id, member_id, book_id, reservation_date, status
+                FROM reservations
+                WHERE book_id = ? AND status = 'READY'
+                ORDER BY reservation_date, reservation_id
+                FOR UPDATE
+                """)) {
+            statement.setLong(1, bookId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    ready.add(mapResultSet(rows));
+                }
+            }
+        }
+        for (Reservation reservation : ready) {
+            if (isEligibleForReady(connection, reservation)) {
+                continue;
+            }
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    UPDATE reservations SET status = 'WAITING'
+                    WHERE reservation_id = ? AND status = 'READY'
+                    """)) {
+                statement.setLong(1, reservation.getReservationId());
+                if (statement.executeUpdate() == 1) {
+                    try (PreparedStatement inventory = connection.prepareStatement("""
+                            UPDATE books
+                            SET available_copies = LEAST(total_copies, available_copies + 1)
+                            WHERE book_id = ?
+                            """)) {
+                        inventory.setLong(1, bookId);
+                        if (inventory.executeUpdate() != 1) {
+                            throw new SQLException(
+                                    "Could not release an ineligible reservation hold.");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean isEligibleForReady(Connection connection, Reservation reservation)
+            throws SQLException {
+        String sql = """
+                SELECT m.member_type, u.status,
+                       (SELECT COUNT(*) FROM issues i
+                        WHERE i.member_id = m.member_id
+                          AND i.status IN ('ISSUED', 'OVERDUE')) active_count,
+                       (SELECT COUNT(*) FROM issues i
+                        WHERE i.member_id = m.member_id AND i.book_id = ?
+                          AND i.status IN ('ISSUED', 'OVERDUE')) same_book_count,
+                       (SELECT COALESCE(SUM(GREATEST(f.amount - f.paid_amount, 0)), 0)
+                        FROM fines f WHERE f.member_id = m.member_id
+                          AND f.status = 'UNPAID') unpaid_balance
+                FROM members m JOIN users u ON u.user_id = m.user_id
+                WHERE m.member_id = ?
+                """;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, reservation.getBookId());
+            statement.setString(2, reservation.getMemberId());
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()
+                        || !"ACTIVE".equalsIgnoreCase(result.getString("status"))) {
+                    return false;
+                }
+                MemberType type = MemberType.valueOf(
+                        result.getString("member_type").toUpperCase());
+                MemberStatus status = MemberStatus.valueOf(
+                        result.getString("status").toUpperCase());
+                Member member = MemberFactory.createMember(
+                        type, reservation.getMemberId(), status, "", "", "");
+                try {
+                    member.ensureCanBorrow();
+                } catch (LibraryException ex) {
+                    return false;
+                }
+                return result.getInt("active_count") < member.getMaxBooks()
+                        && result.getInt("same_book_count") == 0
+                        && result.getDouble("unpaid_balance") <= 100.0;
+            }
         }
     }
 
@@ -689,28 +849,37 @@ public class ReservationDAO
     /** Reassigns a held copy to the next waiter without changing inventory. */
     private boolean holdNextWaitingReservation(Connection connection, long bookId)
             throws SQLException {
-        long reservationId;
+        releaseIneligibleReadyReservations(connection, bookId);
+        List<Reservation> waiting = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement("""
-                SELECT reservation_id FROM reservations
+                SELECT reservation_id, member_id, book_id, reservation_date, status
+                FROM reservations
                 WHERE book_id = ? AND status = 'WAITING'
                 ORDER BY reservation_date, reservation_id
-                LIMIT 1 FOR UPDATE
+                FOR UPDATE
                 """)) {
             statement.setLong(1, bookId);
-            try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) {
-                    return false;
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    waiting.add(mapResultSet(rows));
                 }
-                reservationId = result.getLong("reservation_id");
             }
         }
-        try (PreparedStatement statement = connection.prepareStatement("""
-                UPDATE reservations SET status = 'READY'
-                WHERE reservation_id = ? AND status = 'WAITING'
-                """)) {
-            statement.setLong(1, reservationId);
-            return statement.executeUpdate() == 1;
+        for (Reservation candidate : waiting) {
+            if (!isEligibleForReady(connection, candidate)) {
+                continue;
+            }
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    UPDATE reservations SET status = 'READY'
+                    WHERE reservation_id = ? AND status = 'WAITING'
+                    """)) {
+                statement.setLong(1, candidate.getReservationId());
+                if (statement.executeUpdate() == 1) {
+                    return true;
+                }
+            }
         }
+        return false;
     }
 
     /**
